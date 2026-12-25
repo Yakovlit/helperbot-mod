@@ -846,7 +846,8 @@ jobs:
                       String buildShape,
                       int buildParam1,
                       int buildParam2,
-                      String statusMessage
+                      String statusMessage,
+                      int chunkloadRadius
               ) {
                   public static void write(RegistryByteBuf buf, HelperPanelSnapshot s) {
                       writeUuid(buf, s.uuid);
@@ -883,6 +884,7 @@ jobs:
                       buf.writeInt(s.buildParam1);
                       buf.writeInt(s.buildParam2);
                       buf.writeString(safe(s.statusMessage));
+                      buf.writeInt(s.chunkloadRadius);
                   }
 
                   public static HelperPanelSnapshot read(RegistryByteBuf buf) {
@@ -920,7 +922,8 @@ jobs:
                               buf.readString(),
                               buf.readInt(),
                               buf.readInt(),
-                              buf.readString()
+                              buf.readString(),
+                              buf.readInt()
                       );
                   }
               }
@@ -1082,44 +1085,559 @@ jobs:
           }
           EOF
 
-      - name: Block 08 - HelperTask.java
+      - name: Block 07 - HelperNetworking.java
         shell: bash
         run: |
           set -e
-          cat << 'EOF' > src/main/java/com/helperbot/entity/HelperTask.java
-          package com.helperbot.entity;
+          cat << 'EOF' > src/main/java/com/helperbot/network/HelperNetworking.java
+          package com.helperbot.network;
 
-          public enum HelperTask {
-              IDLE("Ожидание"),
-              FOLLOW("Следование за игроком"),
-              CHUNKLOAD("Прогрузка фермы (3x3 чанка)"),
-              FIGHT("Бой с мобами"),
-              MINE("Копка ресурсов"),
-              BUILD("Строительство");
+          import com.helperbot.HelperBotMod;
+          import com.helperbot.command.HelperCommands;
+          import com.helperbot.entity.HelperEntity;
+          import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+          import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
+          import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+          import net.minecraft.entity.Entity;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.network.RegistryByteBuf;
+          import net.minecraft.network.codec.PacketCodec;
+          import net.minecraft.network.codec.PacketCodecs;
+          import net.minecraft.network.packet.CustomPayload;
+          import net.minecraft.network.packet.s2c.play.PositionFlag;
+          import net.minecraft.server.MinecraftServer;
+          import net.minecraft.server.network.ServerPlayerEntity;
+          import net.minecraft.server.world.ServerWorld;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.Identifier;
+          import org.jetbrains.annotations.Nullable;
 
-              private final String displayName;
+          import java.util.ArrayList;
+          import java.util.Comparator;
+          import java.util.List;
+          import java.util.Set;
+          import java.util.UUID;
 
-              HelperTask(String displayName) {
-                  this.displayName = displayName;
+          public final class HelperNetworking {
+              private HelperNetworking() {
               }
 
-              public String getDisplayName() {
-                  return displayName;
+              public static void registerPayloads() {
+                  PayloadTypeRegistry.playC2S().register(SpawnHelperC2SPayload.ID, SpawnHelperC2SPayload.CODEC);
+                  PayloadTypeRegistry.playC2S().register(RequestHelperListC2SPayload.ID, RequestHelperListC2SPayload.CODEC);
+                  PayloadTypeRegistry.playC2S().register(OpenHelperInventoryC2SPayload.ID, OpenHelperInventoryC2SPayload.CODEC);
+                  PayloadTypeRegistry.playC2S().register(UpdateHelperSettingC2SPayload.ID, UpdateHelperSettingC2SPayload.CODEC);
+                  PayloadTypeRegistry.playC2S().register(TeleportHelperC2SPayload.ID, TeleportHelperC2SPayload.CODEC);
+
+                  PayloadTypeRegistry.playS2C().register(OpenSpawnMenuS2CPayload.ID, OpenSpawnMenuS2CPayload.CODEC);
+                  PayloadTypeRegistry.playS2C().register(SyncHelperSkinS2CPayload.ID, SyncHelperSkinS2CPayload.CODEC);
+                  PayloadTypeRegistry.playS2C().register(HelperListS2CPayload.ID, HelperListS2CPayload.CODEC);
+                  PayloadTypeRegistry.playS2C().register(SyncHelperPanelS2CPayload.ID, SyncHelperPanelS2CPayload.CODEC);
               }
 
-              public HelperTask next() {
-                  HelperTask[] values = values();
-                  return values[(this.ordinal() + 1) % values.length];
+              public static void registerServerReceivers() {
+                  ServerPlayNetworking.registerGlobalReceiver(SpawnHelperC2SPayload.ID, (payload, context) -> {
+                      ServerPlayerEntity player = context.player();
+                      context.server().execute(() -> {
+                          if (player != null && player.getEntityWorld() instanceof ServerWorld world) {
+                              HelperCommands.spawnHelperFromPacket(world, player, payload.name(), payload.skinId(), payload.slim());
+                          }
+                      });
+                  });
+
+                  ServerPlayNetworking.registerGlobalReceiver(RequestHelperListC2SPayload.ID, (payload, context) -> {
+                      ServerPlayerEntity player = context.player();
+                      context.server().execute(() -> {
+                          if (player != null) {
+                              sendHelperList(player);
+                          }
+                      });
+                  });
+
+                  ServerPlayNetworking.registerGlobalReceiver(OpenHelperInventoryC2SPayload.ID, (payload, context) -> {
+                      ServerPlayerEntity player = context.player();
+                      context.server().execute(() -> {
+                          if (player == null) {
+                              return;
+                          }
+                          HelperEntity helper = findHelperByUuid(context.server(), payload.uuid());
+                          if (helper == null) {
+                              player.sendMessage(Text.literal("§cПомощник не найден (возможно, он удалён или его чанк не загружен)."), false);
+                              sendHelperList(player);
+                              return;
+                          }
+                          helper.openInventoryScreen(player, payload.initialTab());
+                      });
+                  });
+
+                  ServerPlayNetworking.registerGlobalReceiver(UpdateHelperSettingC2SPayload.ID, (payload, context) -> {
+                      ServerPlayerEntity player = context.player();
+                      context.server().execute(() -> {
+                          if (player == null) {
+                              return;
+                          }
+                          HelperEntity helper = findHelperByUuid(context.server(), payload.uuid());
+                          if (helper == null) {
+                              player.sendMessage(Text.literal("§cПомощник не найден (возможно, он удалён или его чанк не загружен)."), false);
+                              player.closeHandledScreen();
+                              sendHelperList(player);
+                              return;
+                          }
+                          helper.applySettingFromGui(player, payload.key(), payload.value());
+                          HelperEntity current = findHelperByUuid(context.server(), payload.uuid());
+                          if (current != null) {
+                              sendHelperPanel(player, current);
+                          } else {
+                              player.closeHandledScreen();
+                              sendHelperList(player);
+                          }
+                      });
+                  });
+
+                  ServerPlayNetworking.registerGlobalReceiver(TeleportHelperC2SPayload.ID, (payload, context) -> {
+                      ServerPlayerEntity player = context.player();
+                      context.server().execute(() -> {
+                          if (player == null) {
+                              return;
+                          }
+                          HelperEntity helper = findHelperByUuid(context.server(), payload.uuid());
+                          if (helper == null) {
+                              player.sendMessage(Text.literal("§cПомощник не найден в загруженных чанках."), false);
+                              sendHelperList(player);
+                              return;
+                          }
+                          ServerWorld targetWorld = player.getEntityWorld();
+                          String label = helper.getHelperLabel();
+                          if (helper.getEntityWorld() == targetWorld) {
+                              helper.requestTeleport(player.getX(), player.getY(), player.getZ());
+                              helper.setHomePos(player.getBlockPos());
+                          } else {
+                              helper.teleport(targetWorld, player.getX(), player.getY(), player.getZ(), Set.of(), player.getYaw(), 0.0f, false);
+                              HelperEntity moved = findHelperByUuid(context.server(), payload.uuid());
+                              if (moved != null) {
+                                  moved.setHomePos(player.getBlockPos());
+                              }
+                          }
+                          player.sendMessage(Text.literal("§aПомощник '§e" + label + "§a' телепортирован к вам."), true);
+                          sendHelperList(player);
+                      });
+                  });
               }
 
-              public static HelperTask fromString(String value) {
-                  if (value == null) {
-                      return IDLE;
+              @Nullable
+              public static HelperEntity findHelperByUuid(MinecraftServer server, UUID uuid) {
+                  for (ServerWorld world : server.getWorlds()) {
+                      Entity entity = world.getEntity(uuid);
+                      if (entity instanceof HelperEntity helper && helper.isAlive() && !helper.isRemoved()) {
+                          return helper;
+                      }
                   }
-                  try {
-                      return HelperTask.valueOf(value.toUpperCase());
-                  } catch (IllegalArgumentException e) {
-                      return IDLE;
+                  return null;
+              }
+
+              public static void sendHelperList(ServerPlayerEntity player) {
+                  if (!ServerPlayNetworking.canSend(player, HelperListS2CPayload.ID)) {
+                      return;
+                  }
+                  MinecraftServer server = player.getEntityWorld().getServer();
+                  List<HelperSummary> summaries = new ArrayList<>();
+                  for (ServerWorld world : server.getWorlds()) {
+                      List<? extends HelperEntity> helpers = world.getEntitiesByType(
+                              HelperBotMod.HELPER_ENTITY_TYPE,
+                              e -> e.isAlive() && !e.isRemoved()
+                      );
+                      for (HelperEntity helper : helpers) {
+                          summaries.add(helper.buildSummary(player));
+                      }
+                  }
+                  summaries.sort(Comparator.comparing(s -> s.name().toLowerCase()));
+                  ServerPlayNetworking.send(player, new HelperListS2CPayload(summaries));
+              }
+
+              public static void sendHelperPanel(ServerPlayerEntity player, HelperEntity helper) {
+                  if (!ServerPlayNetworking.canSend(player, SyncHelperPanelS2CPayload.ID)) {
+                      return;
+                  }
+                  ServerPlayNetworking.send(player, new SyncHelperPanelS2CPayload(helper.buildPanelSnapshot(player)));
+              }
+
+              public static void syncSkinToPlayer(HelperEntity helper, ServerPlayerEntity player) {
+                  if (ServerPlayNetworking.canSend(player, SyncHelperSkinS2CPayload.ID)) {
+                      ServerPlayNetworking.send(player, new SyncHelperSkinS2CPayload(
+                              helper.getId(),
+                              helper.getSkinId(),
+                              helper.isSlimSkin(),
+                              helper.isArmorHidden()
+                      ));
+                  }
+              }
+
+              public static void syncSkinToTracking(HelperEntity helper) {
+                  if (!(helper.getEntityWorld() instanceof ServerWorld)) {
+                      return;
+                  }
+                  SyncHelperSkinS2CPayload payload = new SyncHelperSkinS2CPayload(
+                          helper.getId(),
+                          helper.getSkinId(),
+                          helper.isSlimSkin(),
+                          helper.isArmorHidden()
+                  );
+                  for (ServerPlayerEntity tracker : PlayerLookup.tracking(helper)) {
+                      if (ServerPlayNetworking.canSend(tracker, SyncHelperSkinS2CPayload.ID)) {
+                          ServerPlayNetworking.send(tracker, payload);
+                      }
+                  }
+              }
+
+              private static String safe(@Nullable String s) {
+                  return s == null ? "" : s;
+              }
+
+              private static void writeUuid(RegistryByteBuf buf, UUID uuid) {
+                  buf.writeLong(uuid.getMostSignificantBits());
+                  buf.writeLong(uuid.getLeastSignificantBits());
+              }
+
+              private static UUID readUuid(RegistryByteBuf buf) {
+                  return new UUID(buf.readLong(), buf.readLong());
+              }
+
+              public record HelperSummary(
+                      UUID uuid,
+                      String name,
+                      String skinId,
+                      boolean slim,
+                      boolean hideArmor,
+                      String taskName,
+                      String taskLabel,
+                      float health,
+                      float maxHealth,
+                      int usedSlots,
+                      int x,
+                      int y,
+                      int z,
+                      String dimension,
+                      int distance,
+                      List<ItemStack> previewItems
+              ) {
+                  public static void write(RegistryByteBuf buf, HelperSummary s) {
+                      writeUuid(buf, s.uuid);
+                      buf.writeString(safe(s.name));
+                      buf.writeString(safe(s.skinId));
+                      buf.writeBoolean(s.slim);
+                      buf.writeBoolean(s.hideArmor);
+                      buf.writeString(safe(s.taskName));
+                      buf.writeString(safe(s.taskLabel));
+                      buf.writeFloat(s.health);
+                      buf.writeFloat(s.maxHealth);
+                      buf.writeInt(s.usedSlots);
+                      buf.writeInt(s.x);
+                      buf.writeInt(s.y);
+                      buf.writeInt(s.z);
+                      buf.writeString(safe(s.dimension));
+                      buf.writeInt(s.distance);
+                      buf.writeInt(s.previewItems.size());
+                      for (ItemStack stack : s.previewItems) {
+                          ItemStack.OPTIONAL_PACKET_CODEC.encode(buf, stack == null ? ItemStack.EMPTY : stack);
+                      }
+                  }
+
+                  public static HelperSummary read(RegistryByteBuf buf) {
+                      UUID uuid = readUuid(buf);
+                      String name = buf.readString();
+                      String skinId = buf.readString();
+                      boolean slim = buf.readBoolean();
+                      boolean hideArmor = buf.readBoolean();
+                      String taskName = buf.readString();
+                      String taskLabel = buf.readString();
+                      float health = buf.readFloat();
+                      float maxHealth = buf.readFloat();
+                      int usedSlots = buf.readInt();
+                      int x = buf.readInt();
+                      int y = buf.readInt();
+                      int z = buf.readInt();
+                      String dimension = buf.readString();
+                      int distance = buf.readInt();
+                      int itemCount = Math.max(0, Math.min(16, buf.readInt()));
+                      List<ItemStack> items = new ArrayList<>(itemCount);
+                      for (int i = 0; i < itemCount; i++) {
+                          items.add(ItemStack.OPTIONAL_PACKET_CODEC.decode(buf));
+                      }
+                      return new HelperSummary(
+                              uuid, name, skinId, slim, hideArmor, taskName, taskLabel,
+                              health, maxHealth, usedSlots, x, y, z, dimension, distance, items
+                      );
+                  }
+              }
+
+              public record HelperPanelSnapshot(
+                      UUID uuid,
+                      String name,
+                      String skinId,
+                      boolean slim,
+                      boolean hideArmor,
+                      String taskName,
+                      float health,
+                      float maxHealth,
+                      int usedSlots,
+                      int x,
+                      int y,
+                      int z,
+                      String dimension,
+                      String mineMode,
+                      int mineRadius,
+                      int tunnelWidth,
+                      int tunnelHeight,
+                      int tunnelLength,
+                      int stairTargetY,
+                      boolean autoTeleport,
+                      boolean autoTorch,
+                      boolean sealFluids,
+                      boolean toolDurability,
+                      boolean showAreaBorder,
+                      boolean hasArea,
+                      String areaText,
+                      boolean hasDeposit,
+                      String depositText,
+                      int whitelistCount,
+                      int blacklistCount,
+                      String buildShape,
+                      int buildParam1,
+                      int buildParam2,
+                      String statusMessage,
+                      int chunkloadRadius
+              ) {
+                  public static void write(RegistryByteBuf buf, HelperPanelSnapshot s) {
+                      writeUuid(buf, s.uuid);
+                      buf.writeString(safe(s.name));
+                      buf.writeString(safe(s.skinId));
+                      buf.writeBoolean(s.slim);
+                      buf.writeBoolean(s.hideArmor);
+                      buf.writeString(safe(s.taskName));
+                      buf.writeFloat(s.health);
+                      buf.writeFloat(s.maxHealth);
+                      buf.writeInt(s.usedSlots);
+                      buf.writeInt(s.x);
+                      buf.writeInt(s.y);
+                      buf.writeInt(s.z);
+                      buf.writeString(safe(s.dimension));
+                      buf.writeString(safe(s.mineMode));
+                      buf.writeInt(s.mineRadius);
+                      buf.writeInt(s.tunnelWidth);
+                      buf.writeInt(s.tunnelHeight);
+                      buf.writeInt(s.tunnelLength);
+                      buf.writeInt(s.stairTargetY);
+                      buf.writeBoolean(s.autoTeleport);
+                      buf.writeBoolean(s.autoTorch);
+                      buf.writeBoolean(s.sealFluids);
+                      buf.writeBoolean(s.toolDurability);
+                      buf.writeBoolean(s.showAreaBorder);
+                      buf.writeBoolean(s.hasArea);
+                      buf.writeString(safe(s.areaText));
+                      buf.writeBoolean(s.hasDeposit);
+                      buf.writeString(safe(s.depositText));
+                      buf.writeInt(s.whitelistCount);
+                      buf.writeInt(s.blacklistCount);
+                      buf.writeString(safe(s.buildShape));
+                      buf.writeInt(s.buildParam1);
+                      buf.writeInt(s.buildParam2);
+                      buf.writeString(safe(s.statusMessage));
+                      buf.writeInt(s.chunkloadRadius);
+                  }
+
+                  public static HelperPanelSnapshot read(RegistryByteBuf buf) {
+                      return new HelperPanelSnapshot(
+                              readUuid(buf),
+                              buf.readString(),
+                              buf.readString(),
+                              buf.readBoolean(),
+                              buf.readBoolean(),
+                              buf.readString(),
+                              buf.readFloat(),
+                              buf.readFloat(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readString(),
+                              buf.readString(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readBoolean(),
+                              buf.readBoolean(),
+                              buf.readBoolean(),
+                              buf.readBoolean(),
+                              buf.readBoolean(),
+                              buf.readBoolean(),
+                              buf.readString(),
+                              buf.readBoolean(),
+                              buf.readString(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readString(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readString(),
+                              buf.readInt()
+                      );
+                  }
+              }
+
+              public record SpawnHelperC2SPayload(String name, String skinId, boolean slim) implements CustomPayload {
+                  public static final CustomPayload.Id<SpawnHelperC2SPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "spawn_helper"));
+
+                  public static final PacketCodec<RegistryByteBuf, SpawnHelperC2SPayload> CODEC = PacketCodec.tuple(
+                          PacketCodecs.STRING, SpawnHelperC2SPayload::name,
+                          PacketCodecs.STRING, SpawnHelperC2SPayload::skinId,
+                          PacketCodecs.BOOLEAN, SpawnHelperC2SPayload::slim,
+                          SpawnHelperC2SPayload::new
+                  );
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record RequestHelperListC2SPayload() implements CustomPayload {
+                  public static final CustomPayload.Id<RequestHelperListC2SPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "request_helper_list"));
+
+                  public static final PacketCodec<RegistryByteBuf, RequestHelperListC2SPayload> CODEC =
+                          PacketCodec.unit(new RequestHelperListC2SPayload());
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record OpenHelperInventoryC2SPayload(UUID uuid, int initialTab) implements CustomPayload {
+                  public static final CustomPayload.Id<OpenHelperInventoryC2SPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "open_helper_inv"));
+
+                  public static final PacketCodec<RegistryByteBuf, OpenHelperInventoryC2SPayload> CODEC = PacketCodec.ofStatic(
+                          (buf, p) -> {
+                              writeUuid(buf, p.uuid);
+                              buf.writeInt(p.initialTab);
+                          },
+                          buf -> new OpenHelperInventoryC2SPayload(readUuid(buf), buf.readInt())
+                  );
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record UpdateHelperSettingC2SPayload(UUID uuid, String key, int value) implements CustomPayload {
+                  public static final CustomPayload.Id<UpdateHelperSettingC2SPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "update_helper_setting"));
+
+                  public static final PacketCodec<RegistryByteBuf, UpdateHelperSettingC2SPayload> CODEC = PacketCodec.ofStatic(
+                          (buf, p) -> {
+                              writeUuid(buf, p.uuid);
+                              buf.writeString(safe(p.key));
+                              buf.writeInt(p.value);
+                          },
+                          buf -> new UpdateHelperSettingC2SPayload(readUuid(buf), buf.readString(), buf.readInt())
+                  );
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record TeleportHelperC2SPayload(UUID uuid) implements CustomPayload {
+                  public static final CustomPayload.Id<TeleportHelperC2SPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "teleport_helper"));
+
+                  public static final PacketCodec<RegistryByteBuf, TeleportHelperC2SPayload> CODEC = PacketCodec.ofStatic(
+                          (buf, p) -> writeUuid(buf, p.uuid),
+                          buf -> new TeleportHelperC2SPayload(readUuid(buf))
+                  );
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record OpenSpawnMenuS2CPayload() implements CustomPayload {
+                  public static final CustomPayload.Id<OpenSpawnMenuS2CPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "open_spawn_menu"));
+
+                  public static final PacketCodec<RegistryByteBuf, OpenSpawnMenuS2CPayload> CODEC =
+                          PacketCodec.unit(new OpenSpawnMenuS2CPayload());
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record SyncHelperSkinS2CPayload(int entityId, String skinId, boolean slim, boolean hideArmor) implements CustomPayload {
+                  public static final CustomPayload.Id<SyncHelperSkinS2CPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "sync_helper_skin"));
+
+                  public static final PacketCodec<RegistryByteBuf, SyncHelperSkinS2CPayload> CODEC = PacketCodec.tuple(
+                          PacketCodecs.INTEGER, SyncHelperSkinS2CPayload::entityId,
+                          PacketCodecs.STRING, SyncHelperSkinS2CPayload::skinId,
+                          PacketCodecs.BOOLEAN, SyncHelperSkinS2CPayload::slim,
+                          PacketCodecs.BOOLEAN, SyncHelperSkinS2CPayload::hideArmor,
+                          SyncHelperSkinS2CPayload::new
+                  );
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record HelperListS2CPayload(List<HelperSummary> helpers) implements CustomPayload {
+                  public static final CustomPayload.Id<HelperListS2CPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "helper_list"));
+
+                  public static final PacketCodec<RegistryByteBuf, HelperListS2CPayload> CODEC = PacketCodec.ofStatic(
+                          (buf, p) -> {
+                              buf.writeInt(p.helpers.size());
+                              for (HelperSummary s : p.helpers) {
+                                  HelperSummary.write(buf, s);
+                              }
+                          },
+                          buf -> {
+                              int count = Math.max(0, Math.min(256, buf.readInt()));
+                              List<HelperSummary> list = new ArrayList<>(count);
+                              for (int i = 0; i < count; i++) {
+                                  list.add(HelperSummary.read(buf));
+                              }
+                              return new HelperListS2CPayload(list);
+                          }
+                  );
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record SyncHelperPanelS2CPayload(HelperPanelSnapshot snapshot) implements CustomPayload {
+                  public static final CustomPayload.Id<SyncHelperPanelS2CPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "sync_helper_panel"));
+
+                  public static final PacketCodec<RegistryByteBuf, SyncHelperPanelS2CPayload> CODEC = PacketCodec.ofStatic(
+                          (buf, p) -> HelperPanelSnapshot.write(buf, p.snapshot),
+                          buf -> new SyncHelperPanelS2CPayload(HelperPanelSnapshot.read(buf))
+                  );
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
                   }
               }
           }
@@ -1614,6 +2132,7 @@ jobs:
           import com.helperbot.network.HelperNetworking;
           import com.helperbot.screen.HelperScreenHandler;
           import com.helperbot.skin.HelperSkinRegistry;
+          import net.fabricmc.fabric.api.entity.FakePlayer;
           import net.minecraft.block.Block;
           import net.minecraft.block.BlockState;
           import net.minecraft.block.Blocks;
@@ -1622,7 +2141,11 @@ jobs:
           import net.minecraft.component.DataComponentTypes;
           import net.minecraft.component.type.EquippableComponent;
           import net.minecraft.component.type.FoodComponent;
+          import net.minecraft.component.type.OminousBottleAmplifierComponent;
           import net.minecraft.component.type.PotionContentsComponent;
+          import net.minecraft.enchantment.Enchantment;
+          import net.minecraft.enchantment.EnchantmentHelper;
+          import net.minecraft.enchantment.Enchantments;
           import net.minecraft.entity.Entity;
           import net.minecraft.entity.EntityPose;
           import net.minecraft.entity.EntityType;
@@ -1661,9 +2184,16 @@ jobs:
           import net.minecraft.item.Item;
           import net.minecraft.item.ItemStack;
           import net.minecraft.item.Items;
+          import net.minecraft.loot.LootTable;
+          import net.minecraft.loot.LootTables;
+          import net.minecraft.loot.context.LootContextParameters;
+          import net.minecraft.loot.context.LootContextTypes;
+          import net.minecraft.loot.context.LootWorldContext;
           import net.minecraft.particle.DustParticleEffect;
           import net.minecraft.particle.ParticleTypes;
           import net.minecraft.registry.Registries;
+          import net.minecraft.registry.RegistryKey;
+          import net.minecraft.registry.RegistryKeys;
           import net.minecraft.registry.tag.DamageTypeTags;
           import net.minecraft.registry.tag.FluidTags;
           import net.minecraft.registry.tag.ItemTags;
@@ -1685,6 +2215,8 @@ jobs:
           import net.minecraft.util.math.Box;
           import net.minecraft.util.math.Direction;
           import net.minecraft.util.math.Vec3d;
+          import net.minecraft.village.raid.Raid;
+          import net.minecraft.world.Difficulty;
           import net.minecraft.world.LightType;
           import net.minecraft.world.World;
           import org.jetbrains.annotations.Nullable;
@@ -1722,6 +2254,7 @@ jobs:
               private HelperTask task = HelperTask.IDLE;
               private BlockPos homePos = BlockPos.ORIGIN;
               private boolean hasHomePos = false;
+              private int chunkloadRadius = 3;
 
               @Nullable
               private BlockPos areaPos1 = null;
@@ -1784,6 +2317,12 @@ jobs:
               private int shieldRaisedTicks = 0;
               private int potionCooldown = 0;
               private int knockoutParticleTicker = 0;
+              private int raidBottleCooldown = 0;
+
+              private boolean fishingCast = false;
+              private int fishingWaitTicks = 0;
+              @Nullable
+              private BlockPos fishingWaterPos = null;
 
               private int mineRadius = 4;
               private int actionCooldown = 0;
@@ -1860,6 +2399,8 @@ jobs:
               public String getBuildShape() { return this.buildShape; }
               public int getBuildParam1() { return this.buildParam1; }
               public int getBuildParam2() { return this.buildParam2; }
+              public int getChunkloadRadius() { return this.chunkloadRadius; }
+              public void setChunkloadRadius(int radius) { this.chunkloadRadius = Math.max(1, Math.min(5, radius)); }
 
               public void setHomePos(BlockPos pos) {
                   this.homePos = pos.toImmutable();
@@ -2057,7 +2598,9 @@ jobs:
           cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
 
               public void assignTask(HelperTask newTask, BlockPos anchorPos) {
-                  if (this.getEntityWorld() instanceof ServerWorld serverWorld && this.task == HelperTask.CHUNKLOAD && newTask != HelperTask.CHUNKLOAD) {
+                  boolean wasLoading = (this.task == HelperTask.CHUNKLOAD || this.task == HelperTask.RAID_FARM);
+                  boolean nowLoading = (newTask == HelperTask.CHUNKLOAD || newTask == HelperTask.RAID_FARM);
+                  if (this.getEntityWorld() instanceof ServerWorld serverWorld && wasLoading && !nowLoading) {
                       ChunkLoadManager.releaseChunks(serverWorld, this.getUuid());
                   }
                   if (this.combatTargetUuid != null || this.savedToolSlot >= 0) {
@@ -2076,6 +2619,10 @@ jobs:
                   this.stuckTicks = 0;
                   this.stuckCheckTicker = 0;
                   this.lastMoveCheckPos = null;
+                  this.raidBottleCooldown = 0;
+                  this.fishingCast = false;
+                  this.fishingWaitTicks = 0;
+                  this.fishingWaterPos = null;
                   invalidateMineCache();
 
                   this.task = newTask;
@@ -2170,6 +2717,7 @@ jobs:
                   if (this.potionCooldown > 0) this.potionCooldown--;
                   if (this.obstacleCooldown > 0) this.obstacleCooldown--;
                   if (this.scaffoldCooldown > 0) this.scaffoldCooldown--;
+                  if (this.raidBottleCooldown > 0) this.raidBottleCooldown--;
                   if (this.shieldRaisedTicks > 0) {
                       this.shieldRaisedTicks--;
                       if (this.shieldRaisedTicks == 0 && this.isUsingItem() && this.getActiveHand() == Hand.OFF_HAND) {
@@ -2221,17 +2769,28 @@ jobs:
                   }
                   tickOffhandManager(world);
 
-                  if (this.task == HelperTask.CHUNKLOAD) {
-                      ChunkLoadManager.updateChunks(world, this.getUuid(), this.getChunkPos(), 1);
+                  if (this.task == HelperTask.CHUNKLOAD || this.task == HelperTask.RAID_FARM) {
+                      ChunkLoadManager.updateChunks(world, this.getUuid(), this.getChunkPos(), this.chunkloadRadius);
                   } else {
                       ChunkLoadManager.releaseChunks(world, this.getUuid());
                   }
 
-                  if (tickFleeCreeper(world)) {
+                  if (this.task == HelperTask.RAID_FARM) {
+                      this.combatTargetUuid = null;
+                      this.returningFromCombat = false;
+                      if (this.depositingLoot) {
+                          tickDeposit(world);
+                      } else {
+                          tickRaidFarm(world);
+                      }
                       return;
                   }
 
-                  if (this.combatTargetUuid == null) {
+                  if (this.task != HelperTask.FISHING && tickFleeCreeper(world)) {
+                      return;
+                  }
+
+                  if (this.combatTargetUuid == null && this.task != HelperTask.FISHING) {
                       LivingEntity bodyguardTarget = findBodyguardTarget(world);
                       if (bodyguardTarget != null) {
                           enterCombat(bodyguardTarget);
@@ -2284,6 +2843,8 @@ jobs:
                       case FIGHT -> tickFight(world);
                       case MINE -> tickMine(world);
                       case BUILD -> tickBuild(world);
+                      case RAID_FARM -> tickRaidFarm(world);
+                      case FISHING -> tickFishing(world);
                   }
               }
 
@@ -3998,6 +4559,7 @@ jobs:
                   boolean keptFood = false;
                   boolean keptTorch = false;
                   boolean keptFiller = false;
+                  boolean keptOminous = false;
                   int movedCount = 0;
 
                   for (int slot = 0; slot < this.storage.size(); slot++) {
@@ -4018,6 +4580,10 @@ jobs:
                       }
                       if (!keptFiller && isCheapFillerBlock(stack)) {
                           keptFiller = true;
+                          continue;
+                      }
+                      if (!keptOminous && stack.isOf(Items.OMINOUS_BOTTLE)) {
+                          keptOminous = true;
                           continue;
                       }
 
@@ -4288,7 +4854,8 @@ jobs:
                           this.buildShape,
                           this.buildParam1,
                           this.buildParam2,
-                          this.lastGuiStatus
+                          this.lastGuiStatus,
+                          this.chunkloadRadius
                   );
               }
 
@@ -4304,6 +4871,11 @@ jobs:
                               this.assignTask(chosen, this.getBlockPos());
                               this.lastGuiStatus = "Задача: " + chosen.getDisplayName();
                           }
+                      }
+                      case "chunk_radius_delta" -> {
+                          this.setChunkloadRadius(this.chunkloadRadius + value);
+                          int side = this.chunkloadRadius * 2 + 1;
+                          this.lastGuiStatus = "Прогрузка: " + side + "×" + side + " чанков (r=" + this.chunkloadRadius + ")";
                       }
                       case "tp" -> {
                           ServerWorld targetWorld = player.getEntityWorld();
@@ -4823,6 +5395,371 @@ jobs:
               }
           EOF
 
+      - name: Block 24g - HelperEntity (Raid Farm & Fishing)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              private void tickRaidFarm(ServerWorld world) {
+                  if (this.depositPos != null && countUsedStorageSlots() >= DEPOSIT_THRESHOLD) {
+                      startDepositNow();
+                      return;
+                  }
+
+                  if (this.squaredDistanceTo(Vec3d.ofBottomCenter(this.homePos)) > 2.25) {
+                      this.getNavigation().startMovingTo(this.homePos.getX() + 0.5, this.homePos.getY(), this.homePos.getZ() + 0.5, 1.0);
+                  } else {
+                      this.getNavigation().stop();
+                  }
+
+                  Box killBox = this.getBoundingBox().expand(4.5, 3.0, 4.5);
+                  List<MobEntity> mobs = world.getEntitiesByClass(
+                          MobEntity.class,
+                          killBox,
+                          m -> isValidCombatTarget(m) && isHostileMob(m)
+                  );
+                  if (!mobs.isEmpty() && this.actionCooldown <= 0) {
+                      equipBestWeaponFromStorage();
+                      MobEntity first = mobs.get(0);
+                      this.getLookControl().lookAt(first, 30.0f, 30.0f);
+                      this.swingHand(Hand.MAIN_HAND);
+                      for (MobEntity mob : mobs) {
+                          if (mob.isAlive() && !mob.isRemoved()) {
+                              this.tryAttack(world, mob);
+                          }
+                      }
+                      this.actionCooldown = 8;
+                  }
+
+                  if (world.getDifficulty() == Difficulty.PEACEFUL) {
+                      return;
+                  }
+
+                  Raid activeRaid = world.getRaidAt(this.getBlockPos());
+                  boolean raidRunning = activeRaid != null && !activeRaid.isFinished() && !activeRaid.hasStopped();
+                  if (!raidRunning && this.raidBottleCooldown <= 0) {
+                      if (!world.isNearOccupiedPointOfInterest(this.getBlockPos())) {
+                          this.lastGuiStatus = "Рядом нет жителя с кроватью для рейда!";
+                          this.raidBottleCooldown = 100;
+                          if (this.notifyCooldown <= 0) {
+                              notifyNearbyPlayers(world, "Для старта рейда рядом с " + getHelperLabel() + " нужен житель, привязанный к кровати.");
+                              this.notifyCooldown = 200;
+                          }
+                          return;
+                      }
+
+                      int amplifier = consumeRaidOmenBottle(world);
+                      if (amplifier < 0) {
+                          this.lastGuiStatus = "Нужна Ominous Bottle (в инвентаре или сундуке)!";
+                          this.raidBottleCooldown = 100;
+                          if (this.notifyCooldown <= 0) {
+                              notifyNearbyPlayers(world, "У " + getHelperLabel() + " закончились Ominous Bottle для запуска рейда!");
+                              this.notifyCooldown = 200;
+                          }
+                          return;
+                      }
+
+                      playVanillaSound(world, "entity.generic.drink", 0.9f, 1.0f);
+                      world.spawnParticles(ParticleTypes.WITCH, this.getX(), this.getY() + 1.4, this.getZ(), 10, 0.3, 0.3, 0.3, 0.05);
+
+                      FakePlayer fakePlayer = FakePlayer.get(world);
+                      fakePlayer.refreshPositionAndAngles(this.getX(), this.getY(), this.getZ(), this.getYaw(), 0.0f);
+                      fakePlayer.setStartRaidPos(this.getBlockPos());
+                      fakePlayer.addStatusEffect(new StatusEffectInstance(StatusEffects.RAID_OMEN, 600, amplifier));
+                      Raid started = world.getRaidManager().startRaid(fakePlayer, this.getBlockPos());
+                      fakePlayer.removeStatusEffect(StatusEffects.RAID_OMEN);
+
+                      if (started != null) {
+                          this.raidBottleCooldown = 100;
+                          this.lastGuiStatus = "Запущен рейд (уровень " + (amplifier + 1) + ")!";
+                          notifyNearbyPlayers(world, getHelperLabel() + " выпил зловещую бутылочку и запустил рейд (ур. " + (amplifier + 1) + ")!");
+                      } else {
+                          this.raidBottleCooldown = 80;
+                          this.lastGuiStatus = "Не удалось запустить рейд (проверьте деревню).";
+                      }
+                  }
+              }
+
+              private int consumeRaidOmenBottle(ServerWorld world) {
+                  int amp = consumeOminousBottleFromInventory(this.storage);
+                  if (amp >= 0) {
+                      return amp;
+                  }
+                  for (int i = 0; i < this.storage.size(); i++) {
+                      ItemStack stack = this.storage.getStack(i);
+                      if (stack.isEmpty() || !stack.isOf(Items.POTION)) {
+                          continue;
+                      }
+                      PotionContentsComponent contents = stack.get(DataComponentTypes.POTION_CONTENTS);
+                      if (contents == null) {
+                          continue;
+                      }
+                      for (StatusEffectInstance eff : contents.getEffects()) {
+                          if (eff.getEffectType().equals(StatusEffects.BAD_OMEN)) {
+                              int level = Math.max(0, Math.min(4, eff.getAmplifier()));
+                              stack.decrement(1);
+                              if (stack.isEmpty()) {
+                                  this.storage.setStack(i, ItemStack.EMPTY);
+                              }
+                              this.storage.addStack(new ItemStack(Items.GLASS_BOTTLE));
+                              this.storage.markDirty();
+                              return level;
+                          }
+                      }
+                  }
+
+                  BlockPos origin = this.getBlockPos();
+                  for (int dx = -5; dx <= 5; dx++) {
+                      for (int dy = -2; dy <= 2; dy++) {
+                          for (int dz = -5; dz <= 5; dz++) {
+                              BlockEntity be = world.getBlockEntity(origin.add(dx, dy, dz));
+                              if (be instanceof Inventory inv) {
+                                  int chestAmp = consumeOminousBottleFromInventory(inv);
+                                  if (chestAmp >= 0) {
+                                      return chestAmp;
+                                  }
+                              }
+                          }
+                      }
+                  }
+                  return -1;
+              }
+
+              private int consumeOminousBottleFromInventory(Inventory inv) {
+                  for (int i = 0; i < inv.size(); i++) {
+                      ItemStack st = inv.getStack(i);
+                      if (!st.isEmpty() && st.isOf(Items.OMINOUS_BOTTLE)) {
+                          OminousBottleAmplifierComponent comp = st.get(DataComponentTypes.OMINOUS_BOTTLE_AMPLIFIER);
+                          int level = comp != null ? Math.max(0, Math.min(4, comp.value())) : 0;
+                          st.decrement(1);
+                          if (st.isEmpty()) {
+                              inv.setStack(i, ItemStack.EMPTY);
+                          }
+                          inv.markDirty();
+                          return level;
+                      }
+                  }
+                  return -1;
+              }
+
+              private void tickFishing(ServerWorld world) {
+                  if (this.depositPos != null && countUsedStorageSlots() >= DEPOSIT_THRESHOLD) {
+                      startDepositNow();
+                      return;
+                  }
+
+                  if (this.squaredDistanceTo(Vec3d.ofBottomCenter(this.homePos)) > 2.25) {
+                      this.getNavigation().startMovingTo(this.homePos.getX() + 0.5, this.homePos.getY(), this.homePos.getZ() + 0.5, 1.0);
+                  } else {
+                      this.getNavigation().stop();
+                  }
+
+                  if (!ensureFishingRodEquipped(world)) {
+                      this.fishingCast = false;
+                      this.lastGuiStatus = "Нужна удочка (в инвентаре или сундуке)!";
+                      if (this.notifyCooldown <= 0) {
+                          notifyNearbyPlayers(world, "Помощнику " + getHelperLabel() + " нужна удочка для рыбалки!");
+                          this.notifyCooldown = 200;
+                      }
+                      return;
+                  }
+
+                  if (this.fishingWaterPos == null || !isFishableWater(world, this.fishingWaterPos)) {
+                      this.fishingWaterPos = findWaterForFishing(world);
+                      this.fishingCast = false;
+                      if (this.fishingWaterPos == null) {
+                          this.lastGuiStatus = "Рядом нет воды (≤5 бл.) для рыбалки!";
+                          if (this.notifyCooldown <= 0) {
+                              notifyNearbyPlayers(world, "Рядом с " + getHelperLabel() + " нет воды (≤5 блоков) для рыбалки!");
+                              this.notifyCooldown = 200;
+                          }
+                          return;
+                      }
+                  }
+
+                  Vec3d waterCenter = Vec3d.ofCenter(this.fishingWaterPos);
+                  this.getLookControl().lookAt(waterCenter.x, waterCenter.y, waterCenter.z);
+                  ItemStack rod = this.getMainHandStack();
+
+                  if (!this.fishingCast) {
+                      int lure = getEnchantmentLevel(world, rod, Enchantments.LURE);
+                      this.fishingWaitTicks = Math.max(40, this.random.nextBetween(100, 500) - lure * 100);
+                      this.fishingCast = true;
+                      this.swingHand(Hand.MAIN_HAND);
+                      playVanillaSound(world, "entity.fishing_bobber.throw", 0.5f, 0.8f);
+                      this.lastGuiStatus = isOpenWaterForFishing(world, this.fishingWaterPos)
+                              ? "Рыбалка (открытая вода — есть сокровища)"
+                              : "Рыбалка (малый водоём)";
+                      return;
+                  }
+
+                  if (this.fishingWaitTicks % 10 == 0) {
+                      world.spawnParticles(ParticleTypes.FISHING, waterCenter.x, this.fishingWaterPos.getY() + 0.95, waterCenter.z, 2, 0.25, 0.05, 0.25, 0.02);
+                  }
+
+                  boolean skyVisible = world.isSkyVisible(this.fishingWaterPos.up());
+                  if (skyVisible || this.random.nextBoolean()) {
+                      this.fishingWaitTicks--;
+                  }
+                  if (world.hasRain(this.fishingWaterPos.up()) && this.random.nextInt(4) == 0) {
+                      this.fishingWaitTicks--;
+                  }
+
+                  if (this.fishingWaitTicks <= 0) {
+                      int luck = getEnchantmentLevel(world, rod, Enchantments.LUCK_OF_THE_SEA);
+                      boolean openWater = isOpenWaterForFishing(world, this.fishingWaterPos);
+                      int fishW = Math.max(1, 85 - luck);
+                      int junkW = Math.max(0, 10 - 2 * luck);
+                      int treasureW = openWater ? (5 + 2 * luck) : 0;
+                      int totalW = fishW + junkW + treasureW;
+                      int roll = this.random.nextInt(Math.max(1, totalW));
+
+                      RegistryKey<LootTable> tableKey;
+                      if (roll < treasureW) {
+                          tableKey = LootTables.FISHING_TREASURE_GAMEPLAY;
+                      } else if (roll < treasureW + junkW) {
+                          tableKey = LootTables.FISHING_JUNK_GAMEPLAY;
+                      } else {
+                          tableKey = LootTables.FISHING_FISH_GAMEPLAY;
+                      }
+
+                      LootWorldContext ctx = new LootWorldContext.Builder(world)
+                              .add(LootContextParameters.ORIGIN, waterCenter)
+                              .add(LootContextParameters.TOOL, rod)
+                              .add(LootContextParameters.THIS_ENTITY, this)
+                              .luck((float) luck)
+                              .build(LootContextTypes.FISHING);
+                      LootTable table = world.getServer().getReloadableRegistries().getLootTable(tableKey);
+                      List<ItemStack> drops = new ArrayList<>();
+                      table.generateLoot(ctx, world.getRandom().nextLong(), drops::add);
+
+                      String caughtName = "";
+                      for (ItemStack drop : drops) {
+                          if (caughtName.isEmpty() && !drop.isEmpty()) {
+                              caughtName = drop.getName().getString();
+                          }
+                          ItemStack leftover = this.storage.addStack(drop);
+                          if (!leftover.isEmpty()) {
+                              Block.dropStack(world, this.getBlockPos(), leftover);
+                          }
+                      }
+
+                      world.spawnParticles(ParticleTypes.SPLASH, waterCenter.x, this.fishingWaterPos.getY() + 1.0, waterCenter.z, 10, 0.25, 0.1, 0.25, 0.08);
+                      playVanillaSound(world, "entity.fishing_bobber.splash", 0.7f, 1.0f);
+                      playVanillaSound(world, "entity.fishing_bobber.retrieve", 0.6f, 1.0f);
+                      this.swingHand(Hand.MAIN_HAND);
+                      damageMainHandTool(world);
+                      this.fishingCast = false;
+                      if (!caughtName.isEmpty()) {
+                          this.lastGuiStatus = "Поймал: " + caughtName;
+                      }
+                  }
+              }
+
+              private boolean ensureFishingRodEquipped(ServerWorld world) {
+                  ItemStack hand = this.getMainHandStack();
+                  if (hand.isOf(Items.FISHING_ROD) && isToolUsable(hand)) {
+                      return true;
+                  }
+                  for (int i = 0; i < this.storage.size(); i++) {
+                      ItemStack st = this.storage.getStack(i);
+                      if (st.isOf(Items.FISHING_ROD) && isToolUsable(st)) {
+                          swapMainHandWithStorage(i);
+                          return true;
+                      }
+                  }
+                  BlockPos origin = this.getBlockPos();
+                  for (int dx = -5; dx <= 5; dx++) {
+                      for (int dy = -2; dy <= 2; dy++) {
+                          for (int dz = -5; dz <= 5; dz++) {
+                              BlockEntity be = world.getBlockEntity(origin.add(dx, dy, dz));
+                              if (be instanceof Inventory inv) {
+                                  for (int slot = 0; slot < inv.size(); slot++) {
+                                      ItemStack st = inv.getStack(slot);
+                                      if (st.isOf(Items.FISHING_ROD) && isToolUsable(st)) {
+                                          ItemStack prev = this.getMainHandStack().copy();
+                                          this.setStackInHand(Hand.MAIN_HAND, st.copy());
+                                          inv.setStack(slot, prev);
+                                          inv.markDirty();
+                                          return true;
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  }
+                  return false;
+              }
+
+              @Nullable
+              private BlockPos findWaterForFishing(ServerWorld world) {
+                  BlockPos origin = this.getBlockPos();
+                  BlockPos bestAny = null;
+                  double bestAnyDist = Double.MAX_VALUE;
+                  BlockPos bestOpen = null;
+                  double bestOpenDist = Double.MAX_VALUE;
+
+                  for (int dx = -5; dx <= 5; dx++) {
+                      for (int dy = -3; dy <= 2; dy++) {
+                          for (int dz = -5; dz <= 5; dz++) {
+                              BlockPos pos = origin.add(dx, dy, dz);
+                              if (!isFishableWater(world, pos)) {
+                                  continue;
+                              }
+                              double d = pos.getSquaredDistance(origin);
+                              if (d < bestAnyDist) {
+                                  bestAnyDist = d;
+                                  bestAny = pos.toImmutable();
+                              }
+                              if (d < bestOpenDist && isOpenWaterForFishing(world, pos)) {
+                                  bestOpenDist = d;
+                                  bestOpen = pos.toImmutable();
+                              }
+                          }
+                      }
+                  }
+                  return bestOpen != null ? bestOpen : bestAny;
+              }
+
+              private boolean isFishableWater(ServerWorld world, BlockPos pos) {
+                  return world.isInBuildLimit(pos)
+                          && world.isInBuildLimit(pos.up())
+                          && world.getFluidState(pos).isIn(FluidTags.WATER)
+                          && world.getBlockState(pos.up()).isAir();
+              }
+
+              private boolean isOpenWaterForFishing(ServerWorld world, BlockPos center) {
+                  for (int dx = -2; dx <= 2; dx++) {
+                      for (int dz = -2; dz <= 2; dz++) {
+                          BlockPos p = center.add(dx, 0, dz);
+                          if (!world.isInBuildLimit(p.down()) || !world.isInBuildLimit(p.up(2))) {
+                              return false;
+                          }
+                          if (!world.getFluidState(p).isIn(FluidTags.WATER)
+                                  || !world.getFluidState(p.down()).isIn(FluidTags.WATER)) {
+                              return false;
+                          }
+                          if (!world.getBlockState(p.up()).isAir() || !world.getBlockState(p.up(2)).isAir()) {
+                              return false;
+                          }
+                      }
+                  }
+                  return true;
+              }
+
+              private int getEnchantmentLevel(ServerWorld world, ItemStack stack, RegistryKey<Enchantment> key) {
+                  if (stack.isEmpty()) {
+                      return 0;
+                  }
+                  return world.getRegistryManager()
+                          .getOrThrow(RegistryKeys.ENCHANTMENT)
+                          .getOptional(key)
+                          .map(entry -> EnchantmentHelper.getLevel(entry, stack))
+                          .orElse(0);
+              }
+          EOF
+
       - name: Block 25 - HelperEntity (Save/Load Data)
         shell: bash
         run: |
@@ -4838,6 +5775,7 @@ jobs:
                   view.putInt("HomeX", this.homePos.getX());
                   view.putInt("HomeY", this.homePos.getY());
                   view.putInt("HomeZ", this.homePos.getZ());
+                  view.putInt("ChunkloadRadius", this.chunkloadRadius);
                   view.putInt("MineRadius", this.mineRadius);
                   view.putBoolean("AutoTeleport", this.autoTeleport);
                   view.putString("FollowTarget", this.followTargetUuid != null ? this.followTargetUuid.toString() : "");
@@ -4908,6 +5846,7 @@ jobs:
                   this.task = HelperTask.fromString(view.getString("HelperTask", "IDLE"));
                   this.hasHomePos = view.getBoolean("HasHomePos", false);
                   this.homePos = new BlockPos(view.getInt("HomeX", 0), view.getInt("HomeY", 0), view.getInt("HomeZ", 0));
+                  this.setChunkloadRadius(view.getInt("ChunkloadRadius", 3));
                   this.mineRadius = view.getInt("MineRadius", 4);
                   this.autoTeleport = view.getBoolean("AutoTeleport", true);
                   this.setArmorHidden(view.getBoolean("HideArmor", false));
@@ -5274,6 +6213,10 @@ jobs:
                                                   .executes(ctx -> setSimpleTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), HelperTask.CHUNKLOAD)))
                                           .then(CommandManager.literal("fight")
                                                   .executes(ctx -> setSimpleTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), HelperTask.FIGHT)))
+                                          .then(CommandManager.literal("raidfarm")
+                                                  .executes(ctx -> setSimpleTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), HelperTask.RAID_FARM)))
+                                          .then(CommandManager.literal("fishing")
+                                                  .executes(ctx -> setSimpleTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), HelperTask.FISHING)))
                                           .then(CommandManager.literal("mine")
                                                   .executes(ctx -> setMineTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), 6))
                                                   .then(CommandManager.argument("radius", IntegerArgumentType.integer(1, 16))
@@ -5311,7 +6254,16 @@ jobs:
                                                                   .executes(ctx -> {
                                                                       int size = IntegerArgumentType.getInteger(ctx, "size");
                                                                       return setBuildTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), "box", size, size);
-                                                                  })))))));
+                                                                  }))))))
+                          .then(CommandManager.literal("chunkradius")
+                                  .then(CommandManager.argument("name", StringArgumentType.string())
+                                          .suggests(HelperCommands::suggestHelperNames)
+                                          .then(CommandManager.argument("radius", IntegerArgumentType.integer(1, 5))
+                                                  .executes(ctx -> setChunkRadius(
+                                                          ctx.getSource(),
+                                                          unquote(StringArgumentType.getString(ctx, "name")),
+                                                          IntegerArgumentType.getInteger(ctx, "radius")
+                                                  ))))));
               }
           EOF
 
@@ -6037,6 +6989,19 @@ jobs:
 
                   helper.assignTask(task, helper.getBlockPos());
                   source.sendFeedback(() -> Text.literal("§a[" + name + "] §fНазначено задание: §e" + task.getDisplayName()), false);
+                  return 1;
+              }
+
+              private static int setChunkRadius(ServerCommandSource source, String name, int radius) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  helper.setChunkloadRadius(radius);
+                  int side = helper.getChunkloadRadius() * 2 + 1;
+                  source.sendFeedback(() -> Text.literal("§a[" + helper.getHelperLabel() + "] §fРадиус прогрузки: §e" + side + "×" + side + " §7чанков (r=" + helper.getChunkloadRadius() + ")"), false);
                   return 1;
               }
 
@@ -7089,6 +8054,8 @@ jobs:
               private ButtonWidget reviveButton;
 
               private final ButtonWidget[] taskModeButtons = new ButtonWidget[HelperTask.values().length];
+              private ButtonWidget chunkMinusButton;
+              private ButtonWidget chunkPlusButton;
               private ButtonWidget buildWallButton;
               private ButtonWidget buildFloorButton;
               private ButtonWidget buildBoxButton;
@@ -7211,15 +8178,15 @@ jobs:
 
               private void initTasksTab() {
                   HelperTask[] tasks = HelperTask.values();
-                  String[] labels = {"Ожидание", "Следовать", "Прогрузка", "Бой", "Копка", "Стройка"};
+                  String[] labels = {"Ожидание", "Следовать", "Прогрузка", "Бой", "Копка", "Стройка", "Рейд", "Рыбалка"};
                   for (int i = 0; i < tasks.length; i++) {
                       final int taskOrdinal = i;
-                      int col = i % 3;
-                      int row = i / 3;
+                      int col = i % 4;
+                      int row = i / 4;
                       this.taskModeButtons[i] = addTabWidget(this.taskWidgets, ButtonWidget.builder(
                               Text.literal(labels[i]),
                               b -> sendSetting("task", taskOrdinal)
-                      ).dimensions(this.x + 14 + col * 88, this.y + 64 + row * 21, 84, 18)
+                      ).dimensions(this.x + 14 + col * 65, this.y + 62 + row * 20, 63, 17)
                               .tooltip(Tooltip.of(Text.literal(tasks[i].getDisplayName())))
                               .build());
                   }
@@ -7227,18 +8194,32 @@ jobs:
                   addTabWidget(this.taskWidgets, ButtonWidget.builder(
                           Text.literal("ТП ко мне"),
                           b -> sendSetting("tp", 0)
-                  ).dimensions(this.x + 14, this.y + 132, 84, 17).build());
+                  ).dimensions(this.x + 14, this.y + 113, 84, 16).build());
 
                   addTabWidget(this.taskWidgets, ButtonWidget.builder(
                           Text.literal("На склад"),
                           b -> sendSetting("deposit_now", 0)
-                  ).dimensions(this.x + 102, this.y + 132, 84, 17).build());
+                  ).dimensions(this.x + 102, this.y + 113, 84, 16).build());
 
                   addTabWidget(this.taskWidgets, ButtonWidget.builder(
                           Text.literal("Разметчик"),
                           b -> sendSetting("wand", 0)
-                  ).dimensions(this.x + 190, this.y + 132, 84, 17)
+                  ).dimensions(this.x + 190, this.y + 113, 84, 16)
                           .tooltip(Tooltip.of(Text.literal("Выдать палку для выделения области (ЛКМ=pos1, ПКМ=pos2)")))
+                          .build());
+
+                  this.chunkMinusButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(
+                          Text.literal("-"),
+                          b -> sendSetting("chunk_radius_delta", -1)
+                  ).dimensions(this.x + 76, this.y + 133, 20, 16)
+                          .tooltip(Tooltip.of(Text.literal("Уменьшить радиус прогрузки чанков (мин. 3×3)")))
+                          .build());
+
+                  this.chunkPlusButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(
+                          Text.literal("+"),
+                          b -> sendSetting("chunk_radius_delta", 1)
+                  ).dimensions(this.x + 172, this.y + 133, 20, 16)
+                          .tooltip(Tooltip.of(Text.literal("Увеличить радиус прогрузки чанков (макс. 11×11)")))
                           .build());
 
                   this.buildWallButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(
@@ -7436,12 +8417,18 @@ jobs:
                   }
 
                   HelperTask[] tasks = HelperTask.values();
-                  String[] taskLabels = {"Ожидание", "Следовать", "Прогрузка", "Бой", "Копка", "Стройка"};
+                  String[] taskLabels = {"Ожидание", "Следовать", "Прогрузка", "Бой", "Копка", "Стройка", "Рейд", "Рыбалка"};
                   for (int i = 0; i < tasks.length; i++) {
                       if (this.taskModeButtons[i] != null) {
                           boolean activeTask = hasData && tasks[i].name().equalsIgnoreCase(s.taskName());
                           this.taskModeButtons[i].setMessage(Text.literal((activeTask ? "§a● " : "") + taskLabels[i]));
                       }
+                  }
+
+                  if (this.chunkMinusButton != null && this.chunkPlusButton != null) {
+                      int cr = hasData ? s.chunkloadRadius() : 3;
+                      this.chunkMinusButton.active = cr > 1;
+                      this.chunkPlusButton.active = cr < 5;
                   }
 
                   if (this.buildWallButton != null) {
@@ -7560,8 +8547,8 @@ jobs:
                           drawPanelBox(context, gx + 212, gy + 171, 66, 74, BG_CARD, BORDER_SUBTLE);
                       }
                   } else if (tab == HelperScreenHandler.TAB_TASKS) {
-                      drawPanelBox(context, gx + 8, gy + 48, 270, 66, BG_CARD, BORDER_SUBTLE);
-                      drawPanelBox(context, gx + 8, gy + 118, 270, 36, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 48, 270, 56, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 108, 270, 46, BG_CARD, BORDER_SUBTLE);
                       drawPanelBox(context, gx + 8, gy + 158, 270, 72, BG_CARD, BORDER_SUBTLE);
                       drawPanelBox(context, gx + 8, gy + 234, 270, 14, 0xFF151820, BORDER_SUBTLE);
                   } else if (tab == HelperScreenHandler.TAB_MINING) {
@@ -7624,8 +8611,15 @@ jobs:
                           }
                       }
                   } else if (tab == HelperScreenHandler.TAB_TASKS) {
-                      context.drawText(this.textRenderer, "Режим работы помощника", 14, 52, 0xFFD6DEEF, false);
-                      context.drawText(this.textRenderer, "Быстрые действия", 14, 121, 0xFFD6DEEF, false);
+                      context.drawText(this.textRenderer, "Режим работы помощника", 14, 51, 0xFFD6DEEF, false);
+
+                      int cr = this.panel != null ? this.panel.chunkloadRadius() : 3;
+                      int side = cr * 2 + 1;
+                      context.drawText(this.textRenderer, "Прогрузка:", 14, 137, 0xFFB0BACF, false);
+                      String chunkStr = side + "×" + side + " (r=" + cr + ")";
+                      context.drawText(this.textRenderer, chunkStr, 134 - this.textRenderer.getWidth(chunkStr) / 2, 137, 0xFF66C2FF, false);
+                      context.drawText(this.textRenderer, "до 11×11", 200, 137, 0xFF8B98B8, false);
+
                       context.drawText(this.textRenderer, "Строительство", 14, 162, 0xFFD6DEEF, false);
 
                       String shape = this.panel != null ? this.panel.buildShape() : "wall";
@@ -7711,10 +8705,16 @@ jobs:
               private String shortTaskLabel(String taskName) {
                   return switch (taskName.toUpperCase()) {
                       case "FOLLOW" -> "Следует";
-                      case "CHUNKLOAD" -> "Прогрузка 3×3";
+                      case "CHUNKLOAD" -> {
+                          int r = this.panel != null ? this.panel.chunkloadRadius() : 3;
+                          int side = r * 2 + 1;
+                          yield "Прогр. " + side + "×" + side;
+                      }
                       case "FIGHT" -> "Бой";
                       case "MINE" -> "Копает";
                       case "BUILD" -> "Строит";
+                      case "RAID_FARM" -> "Ферма рейдов";
+                      case "FISHING" -> "Рыбалка";
                       case "KNOCKOUT" -> "✖ Нокаут";
                       default -> "Ожидание";
                   };
@@ -7727,6 +8727,8 @@ jobs:
                       case "FIGHT" -> 0xFFFF6E6E;
                       case "MINE" -> 0xFFFFCC55;
                       case "BUILD" -> 0xFFD08CFF;
+                      case "RAID_FARM" -> 0xFFFF8844;
+                      case "FISHING" -> 0xFF4FD8FF;
                       case "KNOCKOUT" -> 0xFFFF4D4D;
                       default -> 0xFF9EA8BD;
                   };
@@ -8124,6 +9126,8 @@ jobs:
                       case "FIGHT" -> "● Бой";
                       case "MINE" -> "● Копка";
                       case "BUILD" -> "● Стройка";
+                      case "RAID_FARM" -> "● Ферма рейдов";
+                      case "FISHING" -> "● Рыбалка";
                       case "KNOCKOUT" -> "✖ Нокаут";
                       default -> "● Ожидание";
                   };
@@ -8136,6 +9140,8 @@ jobs:
                       case "FIGHT" -> 0xFFFF6E6E;
                       case "MINE" -> 0xFFFFCC55;
                       case "BUILD" -> 0xFFD08CFF;
+                      case "RAID_FARM" -> 0xFFFF8844;
+                      case "FISHING" -> 0xFF4FD8FF;
                       case "KNOCKOUT" -> 0xFFFF4D4D;
                       default -> 0xFF9EA8BD;
                   };
