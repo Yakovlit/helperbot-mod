@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "helperbot",
+  "version": "${version}",
+  "name": "Helper Bot",
+  "description": "Помощник со 100-слотовым инвентарём, настройками прямо в GUI, удалённым списком помощников с превью инвентаря, бронёй, фильтром копки, прогрузкой ферм, фермой рейдов, рыбалкой, автокрафтом из сундуков, боем, строительством и выбором скинов.",
+  "authors": [
+    "CustomMod"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.helperbot.HelperBotMod"
+    ],
+    "client": [
+      "com.helperbot.client.HelperBotClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.17.0",
+    "minecraft": "~1.21.10",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
