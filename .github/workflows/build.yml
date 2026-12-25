@@ -2518,6 +2518,8 @@ jobs:
 
           import com.helperbot.entity.HelperEntity;
           import com.helperbot.skin.HelperSkinRegistry;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.render.RenderLayer;
           import net.minecraft.client.render.command.OrderedRenderCommandQueue;
           import net.minecraft.client.render.entity.BipedEntityRenderer;
           import net.minecraft.client.render.entity.EntityRendererFactory;
@@ -2529,11 +2531,12 @@ jobs:
           import net.minecraft.client.render.entity.state.PlayerEntityRenderState;
           import net.minecraft.client.render.state.CameraRenderState;
           import net.minecraft.client.util.math.MatrixStack;
+          import net.minecraft.entity.player.PlayerSkinType;
+          import net.minecraft.entity.player.SkinTextures;
+          import net.minecraft.util.AssetInfo;
           import net.minecraft.util.Identifier;
 
-          import java.util.Collections;
           import java.util.Map;
-          import java.util.WeakHashMap;
           import java.util.concurrent.ConcurrentHashMap;
 
           public class HelperEntityRenderer extends BipedEntityRenderer<HelperEntity, PlayerEntityRenderState, PlayerEntityModel> {
@@ -2541,11 +2544,10 @@ jobs:
 
               private static final Map<Integer, SyncedSkin> CLIENT_SKINS = new ConcurrentHashMap<>();
               private static final Map<Integer, String> LAST_LOGGED = new ConcurrentHashMap<>();
+              private static final Map<Integer, Identifier> LAST_TEX_LOGGED = new ConcurrentHashMap<>();
 
               private final PlayerEntityModel wideModel;
               private final PlayerEntityModel slimModel;
-              private final Map<PlayerEntityRenderState, ResolvedSkin> stateSkins =
-                      Collections.synchronizedMap(new WeakHashMap<>());
 
               public static void setClientSkin(int entityId, String skinId, boolean slim) {
                   CLIENT_SKINS.put(entityId, new SyncedSkin(skinId, slim));
@@ -2554,6 +2556,7 @@ jobs:
               public static void clearClientSkins() {
                   CLIENT_SKINS.clear();
                   LAST_LOGGED.clear();
+                  LAST_TEX_LOGGED.clear();
               }
 
               public HelperEntityRenderer(EntityRendererFactory.Context context) {
@@ -2571,9 +2574,6 @@ jobs:
 
               private record SyncedSkin(String skinId, boolean slim) {
               }
-
-              private record ResolvedSkin(Identifier texture, boolean slim) {
-              }
           EOF
 
       - name: Block 36 - HelperEntityRenderer (2/2)
@@ -2590,6 +2590,7 @@ jobs:
               @Override
               public void updateRenderState(HelperEntity entity, PlayerEntityRenderState state, float tickProgress) {
                   super.updateRenderState(entity, state, tickProgress);
+                  state.id = entity.getId();
                   state.hatVisible = true;
                   state.jacketVisible = true;
                   state.leftSleeveVisible = true;
@@ -2603,30 +2604,49 @@ jobs:
 
                   HelperSkinRegistry.SkinEntry entry = HelperSkinRegistry.getById(skinId);
                   Identifier texture = entry != null ? entry.texture() : DEFAULT_TEXTURE;
-                  this.stateSkins.put(state, new ResolvedSkin(texture, slim));
+                  AssetInfo.TextureAssetInfo body = new AssetInfo.TextureAssetInfo(texture, texture);
+                  state.skinTextures = SkinTextures.create(body, null, null, slim ? PlayerSkinType.SLIM : PlayerSkinType.WIDE);
 
                   String logKey = skinId + "|" + slim + "|" + texture;
                   if (!logKey.equals(LAST_LOGGED.put(entity.getId(), logKey))) {
+                      boolean resExists = MinecraftClient.getInstance().getResourceManager().getResource(texture).isPresent();
                       System.out.println("[HelperBot][Render] id=" + entity.getId()
                               + " name=" + entity.getHelperLabel()
                               + " tracked=" + entity.getSkinId()
                               + " synced=" + (synced != null ? synced.skinId() : "none")
                               + " tex=" + texture
+                              + " resExists=" + resExists
                               + " slim=" + slim);
                   }
               }
 
               @Override
               public void render(PlayerEntityRenderState state, MatrixStack matrices, OrderedRenderCommandQueue queue, CameraRenderState cameraRenderState) {
-                  ResolvedSkin skin = this.stateSkins.get(state);
-                  this.model = (skin != null && skin.slim()) ? this.slimModel : this.wideModel;
+                  boolean slim = state.skinTextures != null && state.skinTextures.model() == PlayerSkinType.SLIM;
+                  this.model = slim ? this.slimModel : this.wideModel;
                   super.render(state, matrices, queue, cameraRenderState);
               }
 
               @Override
+              protected RenderLayer getRenderLayer(PlayerEntityRenderState state, boolean showBody, boolean translucent, boolean showOutline) {
+                  if (showBody && !translucent) {
+                      return RenderLayer.getEntityTranslucent(this.getTexture(state));
+                  }
+                  return super.getRenderLayer(state, showBody, translucent, showOutline);
+              }
+
+              @Override
               public Identifier getTexture(PlayerEntityRenderState state) {
-                  ResolvedSkin skin = this.stateSkins.get(state);
-                  return skin != null ? skin.texture() : DEFAULT_TEXTURE;
+                  Identifier tex = (state.skinTextures != null && state.skinTextures.body() != null)
+                          ? state.skinTextures.body().texturePath()
+                          : DEFAULT_TEXTURE;
+                  if (!tex.equals(LAST_TEX_LOGGED.put(state.id, tex))) {
+                      System.out.println("[HelperBot][GetTex] id=" + state.id
+                              + " tex=" + tex
+                              + " slim=" + (state.skinTextures != null && state.skinTextures.model() == PlayerSkinType.SLIM)
+                              + " model=" + (this.model == this.slimModel ? "SLIM" : "WIDE"));
+                  }
+                  return tex;
               }
           }
           EOF
