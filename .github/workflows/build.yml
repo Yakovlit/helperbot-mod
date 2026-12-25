@@ -3190,20 +3190,25 @@ jobs:
               private static final Identifier DEFAULT_TEXTURE = Identifier.ofVanilla("textures/entity/player/wide/steve.png");
 
               private static final Map<Integer, SyncedSkin> CLIENT_SKINS = new ConcurrentHashMap<>();
+              private static final Map<Integer, Boolean> RENDER_HIDE_ARMOR = new ConcurrentHashMap<>();
               private static final Map<Integer, String> LAST_LOGGED = new ConcurrentHashMap<>();
               private static final Map<Integer, Identifier> LAST_TEX_LOGGED = new ConcurrentHashMap<>();
+              private static final Map<Integer, Boolean> LAST_ARMOR_LOGGED = new ConcurrentHashMap<>();
 
               private final PlayerEntityModel wideModel;
               private final PlayerEntityModel slimModel;
 
               public static void setClientSkin(int entityId, String skinId, boolean slim, boolean hideArmor) {
                   CLIENT_SKINS.put(entityId, new SyncedSkin(skinId, slim, hideArmor));
+                  RENDER_HIDE_ARMOR.put(entityId, hideArmor);
               }
 
               public static void clearClientSkins() {
                   CLIENT_SKINS.clear();
+                  RENDER_HIDE_ARMOR.clear();
                   LAST_LOGGED.clear();
                   LAST_TEX_LOGGED.clear();
+                  LAST_ARMOR_LOGGED.clear();
               }
 
               public HelperEntityRenderer(EntityRendererFactory.Context context) {
@@ -3216,7 +3221,28 @@ jobs:
                   this.slimModel = new PlayerEntityModel(context.getPart(EntityModelLayers.PLAYER_SLIM), true);
                   EquipmentModelData<BipedEntityModel<PlayerEntityRenderState>> armorModels =
                           EntityModelLayers.ZOMBIE_EQUIPMENT.map(layer -> new BipedEntityModel<PlayerEntityRenderState>(context.getPart(layer)));
-                  this.addFeature(new ArmorFeatureRenderer<>(this, armorModels, context.getEquipmentRenderer()));
+                  this.addFeature(new ArmorFeatureRenderer<PlayerEntityRenderState, PlayerEntityModel, BipedEntityModel<PlayerEntityRenderState>>(
+                          this, armorModels, context.getEquipmentRenderer()
+                  ) {
+                      @Override
+                      public void render(
+                              MatrixStack matrices,
+                              OrderedRenderCommandQueue queue,
+                              int light,
+                              PlayerEntityRenderState state,
+                              float limbAngle,
+                              float limbDistance
+                      ) {
+                          boolean hidden = Boolean.TRUE.equals(RENDER_HIDE_ARMOR.get(state.id));
+                          if (!Boolean.valueOf(hidden).equals(LAST_ARMOR_LOGGED.put(state.id, hidden))) {
+                              System.out.println("[HelperBot][Armor] id=" + state.id + " hidden=" + hidden);
+                          }
+                          if (hidden) {
+                              return;
+                          }
+                          super.render(matrices, queue, light, state, limbAngle, limbDistance);
+                      }
+                  });
               }
 
               private record SyncedSkin(String skinId, boolean slim, boolean hideArmor) {
@@ -3248,13 +3274,22 @@ jobs:
                   SyncedSkin synced = CLIENT_SKINS.get(entity.getId());
                   String skinId = synced != null ? synced.skinId() : entity.getSkinId();
                   boolean slim = synced != null ? synced.slim() : entity.isSlimSkin();
+                  boolean hideArmor = synced != null ? synced.hideArmor() : entity.isArmorHidden();
+                  RENDER_HIDE_ARMOR.put(entity.getId(), hideArmor);
+
+                  if (hideArmor) {
+                      state.equippedHeadStack = ItemStack.EMPTY;
+                      state.equippedChestStack = ItemStack.EMPTY;
+                      state.equippedLegsStack = ItemStack.EMPTY;
+                      state.equippedFeetStack = ItemStack.EMPTY;
+                  }
 
                   HelperSkinRegistry.SkinEntry entry = HelperSkinRegistry.getById(skinId);
                   Identifier texture = entry != null ? entry.texture() : DEFAULT_TEXTURE;
                   AssetInfo.TextureAssetInfo body = new AssetInfo.TextureAssetInfo(texture, texture);
                   state.skinTextures = SkinTextures.create(body, null, null, slim ? PlayerSkinType.SLIM : PlayerSkinType.WIDE);
 
-                  String logKey = skinId + "|" + slim + "|" + texture;
+                  String logKey = skinId + "|" + slim + "|" + hideArmor + "|" + texture;
                   if (!logKey.equals(LAST_LOGGED.put(entity.getId(), logKey))) {
                       boolean resExists = MinecraftClient.getInstance().getResourceManager().getResource(texture).isPresent();
                       System.out.println("[HelperBot][Render] id=" + entity.getId()
@@ -3263,7 +3298,8 @@ jobs:
                               + " synced=" + (synced != null ? synced.skinId() : "none")
                               + " tex=" + texture
                               + " resExists=" + resExists
-                              + " slim=" + slim);
+                              + " slim=" + slim
+                              + " hideArmor=" + hideArmor);
                   }
               }
 
