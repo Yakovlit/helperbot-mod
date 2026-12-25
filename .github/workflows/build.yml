@@ -2195,6 +2195,7 @@ jobs:
           import net.minecraft.entity.EntityPose;
           import net.minecraft.entity.EntityType;
           import net.minecraft.entity.EquipmentSlot;
+          import net.minecraft.entity.ExperienceOrbEntity;
           import net.minecraft.entity.ItemEntity;
           import net.minecraft.entity.LivingEntity;
           import net.minecraft.entity.ai.goal.LookAroundGoal;
@@ -2763,6 +2764,7 @@ jobs:
                   if (this.obstacleCooldown > 0) this.obstacleCooldown--;
                   if (this.scaffoldCooldown > 0) this.scaffoldCooldown--;
                   if (this.raidBottleCooldown > 0) this.raidBottleCooldown--;
+                  if (this.xpSoundCooldown > 0) this.xpSoundCooldown--;
                   if (this.shieldRaisedTicks > 0) {
                       this.shieldRaisedTicks--;
                       if (this.shieldRaisedTicks == 0 && this.isUsingItem() && this.getActiveHand() == Hand.OFF_HAND) {
@@ -2793,6 +2795,7 @@ jobs:
                   if (this.pickupTicker >= 10) {
                       this.pickupTicker = 0;
                       tickPickupItems(world);
+                      tickPickupXpAndMend(world);
                   }
 
                   this.armorTicker++;
@@ -5695,6 +5698,7 @@ jobs:
                       playVanillaSound(world, "entity.fishing_bobber.retrieve", 0.6f, 1.0f);
                       this.swingHand(Hand.MAIN_HAND);
                       damageMainHandTool(world);
+                      addExperienceAndMend(world, this.random.nextBetween(1, 6));
                       this.fishingCast = false;
                       if (!caughtName.isEmpty()) {
                           this.lastGuiStatus = "Поймал: " + caughtName;
@@ -5805,6 +5809,118 @@ jobs:
               }
           EOF
 
+      - name: Block 24h - HelperEntity (XP Collection & Mending)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              private static final int MAX_STORED_XP = 100000;
+              private int storedXp = 0;
+              private int xpSoundCooldown = 0;
+
+              public int getStoredXp() {
+                  return this.storedXp;
+              }
+
+              public int takeStoredXp() {
+                  int amount = this.storedXp;
+                  this.storedXp = 0;
+                  return amount;
+              }
+
+              public void addExperienceAndMend(ServerWorld world, int amount) {
+                  if (amount <= 0) {
+                      return;
+                  }
+                  int remaining = repairAllMendingGear(world, amount);
+                  if (remaining > 0) {
+                      this.storedXp = Math.min(MAX_STORED_XP, this.storedXp + remaining);
+                  }
+              }
+
+              private void tickPickupXpAndMend(ServerWorld world) {
+                  Box xpBox = this.getBoundingBox().expand(4.0, 2.5, 4.0);
+                  List<ExperienceOrbEntity> orbs = world.getEntitiesByClass(
+                          ExperienceOrbEntity.class,
+                          xpBox,
+                          orb -> orb.isAlive() && !orb.isRemoved()
+                  );
+
+                  int gained = 0;
+                  for (ExperienceOrbEntity orb : orbs) {
+                      int value = Math.max(1, orb.getExperienceAmount());
+                      gained += value;
+                      orb.discard();
+                  }
+
+                  int pool = this.storedXp + gained;
+                  if (pool <= 0) {
+                      return;
+                  }
+
+                  int leftover = repairAllMendingGear(world, pool);
+                  boolean repairedAny = (leftover < pool);
+                  this.storedXp = Math.min(MAX_STORED_XP, leftover);
+
+                  if (repairedAny) {
+                      world.spawnParticles(ParticleTypes.HAPPY_VILLAGER, this.getX(), this.getY() + 1.2, this.getZ(), 3, 0.3, 0.3, 0.3, 0.05);
+                  }
+                  if (gained > 0 && this.xpSoundCooldown <= 0) {
+                      playVanillaSound(world, "entity.experience_orb.pickup", 0.25f, 0.55f + this.random.nextFloat() * 0.35f);
+                      this.xpSoundCooldown = 12;
+                  }
+              }
+
+              private int repairAllMendingGear(ServerWorld world, int xp) {
+                  int remaining = xp;
+
+                  for (EquipmentSlot slot : HelperEquipmentInventory.SLOTS) {
+                      if (remaining <= 0) {
+                          break;
+                      }
+                      ItemStack stack = this.getEquippedStack(slot);
+                      int used = repairSingleStackMending(world, stack, remaining);
+                      if (used > 0) {
+                          remaining -= used;
+                      }
+                  }
+
+                  boolean storageChanged = false;
+                  for (int i = 0; i < this.storage.size() && remaining > 0; i++) {
+                      ItemStack stack = this.storage.getStack(i);
+                      int used = repairSingleStackMending(world, stack, remaining);
+                      if (used > 0) {
+                          remaining -= used;
+                          storageChanged = true;
+                      }
+                  }
+                  if (storageChanged) {
+                      this.storage.markDirty();
+                  }
+
+                  return remaining;
+              }
+
+              private int repairSingleStackMending(ServerWorld world, ItemStack stack, int availableXp) {
+                  if (availableXp <= 0 || stack.isEmpty() || !stack.isDamageable() || stack.getDamage() <= 0) {
+                      return 0;
+                  }
+                  if (getEnchantmentLevel(world, stack, Enchantments.MENDING) <= 0) {
+                      return 0;
+                  }
+                  int currentDamage = stack.getDamage();
+                  int maxRepair = availableXp * 2;
+                  int actualRepair = Math.min(currentDamage, maxRepair);
+                  if (actualRepair <= 0) {
+                      return 0;
+                  }
+                  int xpCost = (actualRepair + 1) / 2;
+                  stack.setDamage(currentDamage - actualRepair);
+                  return xpCost;
+              }
+          EOF
+
       - name: Block 25 - HelperEntity (Save/Load Data)
         shell: bash
         run: |
@@ -5821,6 +5937,7 @@ jobs:
                   view.putInt("HomeY", this.homePos.getY());
                   view.putInt("HomeZ", this.homePos.getZ());
                   view.putInt("ChunkloadRadius", this.chunkloadRadius);
+                  view.putInt("StoredXp", this.storedXp);
                   view.putInt("MineRadius", this.mineRadius);
                   view.putBoolean("AutoTeleport", this.autoTeleport);
                   view.putString("FollowTarget", this.followTargetUuid != null ? this.followTargetUuid.toString() : "");
@@ -5892,6 +6009,7 @@ jobs:
                   this.hasHomePos = view.getBoolean("HasHomePos", false);
                   this.homePos = new BlockPos(view.getInt("HomeX", 0), view.getInt("HomeY", 0), view.getInt("HomeZ", 0));
                   this.setChunkloadRadius(view.getInt("ChunkloadRadius", 3));
+                  this.storedXp = Math.max(0, Math.min(MAX_STORED_XP, view.getInt("StoredXp", 0)));
                   this.mineRadius = view.getInt("MineRadius", 4);
                   this.autoTeleport = view.getBoolean("AutoTeleport", true);
                   this.setArmorHidden(view.getBoolean("HideArmor", false));
@@ -6308,7 +6426,13 @@ jobs:
                                                           ctx.getSource(),
                                                           unquote(StringArgumentType.getString(ctx, "name")),
                                                           IntegerArgumentType.getInteger(ctx, "radius")
-                                                  ))))));
+                                                  )))))
+                          .then(CommandManager.literal("xp")
+                                  .then(CommandManager.argument("name", StringArgumentType.string())
+                                          .suggests(HelperCommands::suggestHelperNames)
+                                          .executes(ctx -> showHelperXp(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name"))))
+                                          .then(CommandManager.literal("take")
+                                                  .executes(ctx -> takeHelperXp(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name"))))))));
               }
           EOF
 
@@ -7047,6 +7171,40 @@ jobs:
                   helper.setChunkloadRadius(radius);
                   int side = helper.getChunkloadRadius() * 2 + 1;
                   source.sendFeedback(() -> Text.literal("§a[" + helper.getHelperLabel() + "] §fРадиус прогрузки: §e" + side + "×" + side + " §7чанков (r=" + helper.getChunkloadRadius() + ")"), false);
+                  return 1;
+              }
+
+              private static int showHelperXp(ServerCommandSource source, String name) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  int xp = helper.getStoredXp();
+                  source.sendFeedback(() -> Text.literal("§b[" + helper.getHelperLabel() + "] §fНакоплено опыта: §a" + xp + " §7(забрать: /helper xp " + quoteIfNeeded(name) + " take)"), false);
+                  return 1;
+              }
+
+              private static int takeHelperXp(ServerCommandSource source, String name) {
+                  ServerPlayerEntity player = source.getPlayer();
+                  if (player == null) {
+                      source.sendError(Text.literal("Эту команду может вызывать только игрок."));
+                      return 0;
+                  }
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  int xp = helper.takeStoredXp();
+                  if (xp <= 0) {
+                      source.sendFeedback(() -> Text.literal("§7[" + helper.getHelperLabel() + "] У помощника пока нет накопленного опыта."), false);
+                      return 1;
+                  }
+                  player.addExperience(xp);
+                  source.sendFeedback(() -> Text.literal("§a[" + helper.getHelperLabel() + "] §fПередано опыта: §e" + xp), false);
                   return 1;
               }
 
