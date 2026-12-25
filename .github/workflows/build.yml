@@ -5849,7 +5849,7 @@ jobs:
 
                   int gained = 0;
                   for (ExperienceOrbEntity orb : orbs) {
-                      int value = Math.max(1, orb.getExperienceAmount());
+                      int value = Math.max(1, orb.getValue());
                       gained += value;
                       orb.discard();
                   }
