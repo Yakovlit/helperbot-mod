@@ -1,0 +1,3340 @@
+name: Build HelperBot Mod v2.1.0 (1.21.10 Fabric)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Block 01 - Dirs, settings & gradle.properties
+        shell: bash
+        run: |
+          set -e
+          mkdir -p src/main/java/com/helperbot/client
+          mkdir -p src/main/java/com/helperbot/command
+          mkdir -p src/main/java/com/helperbot/entity
+          mkdir -p src/main/java/com/helperbot/network
+          mkdir -p src/main/java/com/helperbot/screen
+          mkdir -p src/main/java/com/helperbot/skin
+          mkdir -p src/main/resources/assets/helperbot/lang
+          mkdir -p src/main/resources/assets/helperbot/textures/entity/skins
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  maven {
+                      name = 'Fabric'
+                      url = 'https://maven.fabricmc.net/'
+                  }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2G
+
+          minecraft_version=1.21.10
+          yarn_mappings=1.21.10+build.3
+          loader_version=0.17.3
+          fabric_version=0.138.4+1.21.10
+
+          mod_version=2.1.0
+          maven_group=com.helperbot
+          archives_base_name=helperbot
+          EOF
+
+      - name: Block 02 - build.gradle & Resources
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'fabric-loom' version '1.11-SNAPSHOT'
+              id 'maven-publish'
+          }
+
+          version = project.mod_version
+          group = project.maven_group
+
+          base {
+              archivesName = project.archives_base_name
+          }
+
+          repositories {
+              mavenCentral()
+          }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+
+              filesMatching("fabric.mod.json") {
+                  expand "version": inputs.properties.version
+              }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              it.options.release = 21
+          }
+
+          java {
+              withSourcesJar()
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/fabric.mod.json
+          {
+            "schemaVersion": 1,
+            "id": "helperbot",
+            "version": "${version}",
+            "name": "Helper Bot",
+            "description": "Помощник со 100-слотовым инвентарём, бронёй, фильтром копки, прогрузкой ферм, боем, строительством, следованием с авто-телепортом и выбором скинов перед призывом.",
+            "authors": [
+              "CustomMod"
+            ],
+            "license": "MIT",
+            "environment": "*",
+            "entrypoints": {
+              "main": [
+                "com.helperbot.HelperBotMod"
+              ],
+              "client": [
+                "com.helperbot.client.HelperBotClient"
+              ]
+            },
+            "depends": {
+              "fabricloader": ">=0.17.0",
+              "minecraft": "~1.21.10",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/assets/helperbot/lang/ru_ru.json
+          {
+            "entity.helperbot.helper": "Помощник",
+            "key.category.helperbot.main": "Helper Bot",
+            "key.helperbot.spawn_menu": "Меню призыва помощника"
+          }
+          EOF         
+
+      - name: Block 03 - HelperBotMod.java
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/HelperBotMod.java
+          package com.helperbot;
+
+          import com.helperbot.command.HelperCommands;
+          import com.helperbot.entity.ChunkLoadManager;
+          import com.helperbot.entity.HelperEntity;
+          import com.helperbot.network.HelperNetworking;
+          import com.helperbot.screen.HelperScreenHandler;
+          import com.helperbot.skin.HelperSkinRegistry;
+          import net.fabricmc.api.ModInitializer;
+          import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+          import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+          import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
+          import net.minecraft.entity.EntityType;
+          import net.minecraft.entity.SpawnGroup;
+          import net.minecraft.registry.Registries;
+          import net.minecraft.registry.Registry;
+          import net.minecraft.registry.RegistryKey;
+          import net.minecraft.registry.RegistryKeys;
+          import net.minecraft.resource.featuretoggle.FeatureSet;
+          import net.minecraft.screen.ScreenHandlerType;
+          import net.minecraft.util.Identifier;
+
+          public class HelperBotMod implements ModInitializer {
+              public static final String MOD_ID = "helperbot";
+
+              public static final RegistryKey<EntityType<?>> HELPER_ENTITY_KEY = RegistryKey.of(
+                      RegistryKeys.ENTITY_TYPE,
+                      Identifier.of(MOD_ID, "helper")
+              );
+
+              public static final EntityType<HelperEntity> HELPER_ENTITY_TYPE = Registry.register(
+                      Registries.ENTITY_TYPE,
+                      HELPER_ENTITY_KEY,
+                      EntityType.Builder.create(HelperEntity::new, SpawnGroup.CREATURE)
+                              .dimensions(0.6f, 1.8f)
+                              .build(HELPER_ENTITY_KEY)
+              );
+
+              public static final ScreenHandlerType<HelperScreenHandler> HELPER_SCREEN_HANDLER = Registry.register(
+                      Registries.SCREEN_HANDLER,
+                      Identifier.of(MOD_ID, "helper_inventory"),
+                      new ScreenHandlerType<>(HelperScreenHandler::new, FeatureSet.empty())
+              );
+
+              @Override
+              public void onInitialize() {
+                  HelperSkinRegistry.init();
+                  HelperNetworking.registerPayloads();
+                  HelperNetworking.registerServerReceivers();
+                  FabricDefaultAttributeRegistry.register(HELPER_ENTITY_TYPE, HelperEntity.createHelperAttributes());
+                  CommandRegistrationCallback.EVENT.register(HelperCommands::register);
+                  ServerLifecycleEvents.SERVER_STOPPING.register(server -> ChunkLoadManager.clearAll());
+              }
+          }
+          EOF
+
+      - name: Block 04 - HelperSkinRegistry (1/3)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/skin/HelperSkinRegistry.java
+          package com.helperbot.skin;
+
+          import com.google.gson.JsonArray;
+          import com.google.gson.JsonElement;
+          import com.google.gson.JsonObject;
+          import com.google.gson.JsonParser;
+          import net.minecraft.util.Identifier;
+          import org.jetbrains.annotations.Nullable;
+
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+          import java.nio.charset.StandardCharsets;
+          import java.text.Normalizer;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.LinkedHashMap;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+
+          public final class HelperSkinRegistry {
+              public static final String DEFAULT_ID = "default";
+              public static final SkinEntry DEFAULT_ENTRY = new SkinEntry(
+                      DEFAULT_ID,
+                      "Стив",
+                      Identifier.ofVanilla("textures/entity/player/wide/steve.png"),
+                      false
+              );
+
+              private static volatile boolean loaded = false;
+              private static List<SkinEntry> entries = List.of();
+              private static Map<String, SkinEntry> byId = Map.of();
+              private static Map<String, SkinEntry> byExactName = Map.of();
+              private static Map<String, SkinEntry> byLooseName = Map.of();
+
+              private HelperSkinRegistry() {
+              }
+
+              public static void init() {
+                  ensureLoaded();
+              }
+
+              private static void ensureLoaded() {
+                  if (loaded) {
+                      return;
+                  }
+                  synchronized (HelperSkinRegistry.class) {
+                      if (loaded) {
+                          return;
+                      }
+                      loadInternal();
+                      loaded = true;
+                  }
+              }
+          EOF
+
+      - name: Block 05 - HelperSkinRegistry (2/3)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/skin/HelperSkinRegistry.java
+
+              private static void loadInternal() {
+                  List<SkinEntry> list = new ArrayList<>();
+                  Map<String, SkinEntry> idMap = new LinkedHashMap<>();
+                  Map<String, SkinEntry> exactMap = new LinkedHashMap<>();
+                  Map<String, SkinEntry> looseMap = new LinkedHashMap<>();
+
+                  try (InputStream in = HelperSkinRegistry.class.getResourceAsStream("/assets/helperbot/skins.json")) {
+                      if (in != null) {
+                          try (InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+                              JsonElement root = JsonParser.parseReader(reader);
+                              if (root != null && root.isJsonArray()) {
+                                  JsonArray arr = root.getAsJsonArray();
+                                  for (JsonElement elem : arr) {
+                                      if (!elem.isJsonObject()) {
+                                          continue;
+                                      }
+                                      JsonObject obj = elem.getAsJsonObject();
+                                      if (!obj.has("id") || !obj.has("name") || !obj.has("texture")) {
+                                          continue;
+                                      }
+                                      String id = obj.get("id").getAsString().trim();
+                                      String name = Normalizer.normalize(obj.get("name").getAsString().trim(), Normalizer.Form.NFC);
+                                      Identifier texture = Identifier.tryParse(obj.get("texture").getAsString().trim());
+                                      boolean slim = obj.has("slim") && obj.get("slim").getAsBoolean();
+
+                                      if (id.isEmpty() || name.isEmpty() || texture == null || DEFAULT_ID.equalsIgnoreCase(id)) {
+                                          continue;
+                                      }
+                                      SkinEntry entry = new SkinEntry(id, name, texture, slim);
+                                      list.add(entry);
+                                      idMap.put(normalizeExact(id), entry);
+                                      exactMap.putIfAbsent(normalizeExact(name), entry);
+                                      looseMap.putIfAbsent(normalizeLoose(name), entry);
+                                  }
+                              }
+                          }
+                      }
+                  } catch (Exception e) {
+                      System.err.println("[HelperBot] Failed to load skins.json: " + e.getMessage());
+                  }
+
+                  entries = Collections.unmodifiableList(list);
+                  byId = Collections.unmodifiableMap(idMap);
+                  byExactName = Collections.unmodifiableMap(exactMap);
+                  byLooseName = Collections.unmodifiableMap(looseMap);
+                  System.out.println("[HelperBot] Loaded " + entries.size() + " custom character skins.");
+              }
+          EOF
+
+      - name: Block 06 - HelperSkinRegistry (3/3)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/skin/HelperSkinRegistry.java
+
+              public static List<SkinEntry> getAll() {
+                  ensureLoaded();
+                  return entries;
+              }
+
+              @Nullable
+              public static SkinEntry getById(@Nullable String id) {
+                  ensureLoaded();
+                  if (id == null || id.isBlank() || DEFAULT_ID.equalsIgnoreCase(id.trim())) {
+                      return null;
+                  }
+                  return byId.get(normalizeExact(id));
+              }
+
+              @Nullable
+              public static SkinEntry findByName(@Nullable String name) {
+                  ensureLoaded();
+                  if (name == null || name.isBlank()) {
+                      return null;
+                  }
+                  SkinEntry exact = byExactName.get(normalizeExact(name));
+                  if (exact != null) {
+                      return exact;
+                  }
+                  return byLooseName.get(normalizeLoose(name));
+              }
+
+              public static SkinEntry resolveForSpawn(String helperName, @Nullable String explicitSkinId, @Nullable Boolean explicitSlim) {
+                  ensureLoaded();
+                  SkinEntry base = null;
+
+                  if (explicitSkinId != null && !explicitSkinId.isBlank()) {
+                      String trimmed = explicitSkinId.trim();
+                      if (DEFAULT_ID.equalsIgnoreCase(trimmed) || "steve".equalsIgnoreCase(trimmed) || "стив".equalsIgnoreCase(trimmed)) {
+                          base = DEFAULT_ENTRY;
+                      } else if ("auto".equalsIgnoreCase(trimmed) || "авто".equalsIgnoreCase(trimmed)) {
+                          base = findByName(helperName);
+                      } else {
+                          base = getById(trimmed);
+                          if (base == null) {
+                              base = findByName(trimmed);
+                          }
+                      }
+                  } else {
+                      base = findByName(helperName);
+                  }
+
+                  if (base == null) {
+                      base = DEFAULT_ENTRY;
+                  }
+                  boolean slim = explicitSlim != null ? explicitSlim : base.slim();
+                  return new SkinEntry(base.id(), base.name(), base.texture(), slim);
+              }
+
+              public static String normalizeExact(String value) {
+                  return Normalizer.normalize(value.trim(), Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+              }
+
+              public static String normalizeLoose(String value) {
+                  return normalizeExact(value)
+                          .replace('ё', 'е')
+                          .replace(" ", "")
+                          .replace("_", "")
+                          .replace("-", "");
+              }
+
+              public record SkinEntry(String id, String name, Identifier texture, boolean slim) {
+              }
+          }
+          EOF
+
+      - name: Block 07 - HelperNetworking.java
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/network/HelperNetworking.java
+          package com.helperbot.network;
+
+          import com.helperbot.HelperBotMod;
+          import com.helperbot.command.HelperCommands;
+          import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+          import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+          import net.minecraft.network.RegistryByteBuf;
+          import net.minecraft.network.codec.PacketCodec;
+          import net.minecraft.network.codec.PacketCodecs;
+          import net.minecraft.network.packet.CustomPayload;
+          import net.minecraft.server.network.ServerPlayerEntity;
+          import net.minecraft.server.world.ServerWorld;
+          import net.minecraft.util.Identifier;
+
+          public final class HelperNetworking {
+              private HelperNetworking() {
+              }
+
+              public static void registerPayloads() {
+                  PayloadTypeRegistry.playC2S().register(SpawnHelperC2SPayload.ID, SpawnHelperC2SPayload.CODEC);
+                  PayloadTypeRegistry.playS2C().register(OpenSpawnMenuS2CPayload.ID, OpenSpawnMenuS2CPayload.CODEC);
+              }
+
+              public static void registerServerReceivers() {
+                  ServerPlayNetworking.registerGlobalReceiver(SpawnHelperC2SPayload.ID, (payload, context) -> {
+                      ServerPlayerEntity player = context.player();
+                      context.server().execute(() -> {
+                          if (player != null && player.getEntityWorld() instanceof ServerWorld world) {
+                              HelperCommands.spawnHelperFromPacket(world, player, payload.name(), payload.skinId(), payload.slim());
+                          }
+                      });
+                  });
+              }
+
+              public record SpawnHelperC2SPayload(String name, String skinId, boolean slim) implements CustomPayload {
+                  public static final CustomPayload.Id<SpawnHelperC2SPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "spawn_helper"));
+
+                  public static final PacketCodec<RegistryByteBuf, SpawnHelperC2SPayload> CODEC = PacketCodec.tuple(
+                          PacketCodecs.STRING, SpawnHelperC2SPayload::name,
+                          PacketCodecs.STRING, SpawnHelperC2SPayload::skinId,
+                          PacketCodecs.BOOLEAN, SpawnHelperC2SPayload::slim,
+                          SpawnHelperC2SPayload::new
+                  );
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record OpenSpawnMenuS2CPayload() implements CustomPayload {
+                  public static final CustomPayload.Id<OpenSpawnMenuS2CPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "open_spawn_menu"));
+
+                  public static final PacketCodec<RegistryByteBuf, OpenSpawnMenuS2CPayload> CODEC =
+                          PacketCodec.unit(new OpenSpawnMenuS2CPayload());
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+          }
+          EOF
+
+      - name: Block 08 - HelperTask.java
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/entity/HelperTask.java
+          package com.helperbot.entity;
+
+          public enum HelperTask {
+              IDLE("Ожидание"),
+              FOLLOW("Следование за игроком"),
+              CHUNKLOAD("Прогрузка фермы (3x3 чанка)"),
+              FIGHT("Бой с мобами"),
+              MINE("Копка ресурсов"),
+              BUILD("Строительство");
+
+              private final String displayName;
+
+              HelperTask(String displayName) {
+                  this.displayName = displayName;
+              }
+
+              public String getDisplayName() {
+                  return displayName;
+              }
+
+              public HelperTask next() {
+                  HelperTask[] values = values();
+                  return values[(this.ordinal() + 1) % values.length];
+              }
+
+              public static HelperTask fromString(String value) {
+                  if (value == null) {
+                      return IDLE;
+                  }
+                  try {
+                      return HelperTask.valueOf(value.toUpperCase());
+                  } catch (IllegalArgumentException e) {
+                      return IDLE;
+                  }
+              }
+          }
+          EOF
+
+      - name: Block 09 - ChunkLoadManager (1/2)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/entity/ChunkLoadManager.java
+          package com.helperbot.entity;
+
+          import net.minecraft.registry.RegistryKey;
+          import net.minecraft.server.world.ServerWorld;
+          import net.minecraft.util.math.ChunkPos;
+          import net.minecraft.world.World;
+
+          import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.UUID;
+
+          public final class ChunkLoadManager {
+              private static final Map<RegistryKey<World>, Map<ChunkPos, Set<UUID>>> WORLD_CHUNKS = new HashMap<>();
+              private static final Map<UUID, Set<ChunkPos>> HELPER_CHUNKS = new HashMap<>();
+
+              private ChunkLoadManager() {
+              }
+
+              public static void updateChunks(ServerWorld world, UUID helperId, ChunkPos center, int radius) {
+                  Set<ChunkPos> desired = new HashSet<>();
+                  for (int dx = -radius; dx <= radius; dx++) {
+                      for (int dz = -radius; dz <= radius; dz++) {
+                          desired.add(new ChunkPos(center.x + dx, center.z + dz));
+                      }
+                  }
+
+                  Set<ChunkPos> previous = HELPER_CHUNKS.getOrDefault(helperId, Set.of());
+                  if (previous.equals(desired)) {
+                      return;
+                  }
+
+                  Map<ChunkPos, Set<UUID>> worldMap = WORLD_CHUNKS.computeIfAbsent(world.getRegistryKey(), k -> new HashMap<>());
+
+                  for (ChunkPos oldPos : previous) {
+                      if (!desired.contains(oldPos)) {
+                          Set<UUID> owners = worldMap.get(oldPos);
+                          if (owners != null) {
+                              owners.remove(helperId);
+                              if (owners.isEmpty()) {
+                                  worldMap.remove(oldPos);
+                                  world.setChunkForced(oldPos.x, oldPos.z, false);
+                              }
+                          }
+                      }
+                  }
+
+                  for (ChunkPos newPos : desired) {
+                      Set<UUID> owners = worldMap.computeIfAbsent(newPos, k -> new HashSet<>());
+                      boolean wasEmpty = owners.isEmpty();
+                      owners.add(helperId);
+                      if (wasEmpty) {
+                          world.setChunkForced(newPos.x, newPos.z, true);
+                      }
+                  }
+
+                  HELPER_CHUNKS.put(helperId, desired);
+              }
+          EOF
+
+      - name: Block 10 - ChunkLoadManager (2/2)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/ChunkLoadManager.java
+
+              public static void releaseChunks(ServerWorld world, UUID helperId) {
+                  Set<ChunkPos> previous = HELPER_CHUNKS.remove(helperId);
+                  if (previous == null || previous.isEmpty()) {
+                      return;
+                  }
+
+                  Map<ChunkPos, Set<UUID>> worldMap = WORLD_CHUNKS.get(world.getRegistryKey());
+                  if (worldMap == null) {
+                      return;
+                  }
+
+                  for (ChunkPos pos : previous) {
+                      Set<UUID> owners = worldMap.get(pos);
+                      if (owners != null) {
+                          owners.remove(helperId);
+                          if (owners.isEmpty()) {
+                              worldMap.remove(pos);
+                              world.setChunkForced(pos.x, pos.z, false);
+                          }
+                      }
+                  }
+              }
+
+              public static void clearAll() {
+                  WORLD_CHUNKS.clear();
+                  HELPER_CHUNKS.clear();
+              }
+          }
+          EOF
+
+      - name: Block 11 - HelperEquipmentInventory.java
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/entity/HelperEquipmentInventory.java
+          package com.helperbot.entity;
+
+          import net.minecraft.entity.EquipmentSlot;
+          import net.minecraft.entity.player.PlayerEntity;
+          import net.minecraft.inventory.Inventory;
+          import net.minecraft.item.ItemStack;
+
+          public class HelperEquipmentInventory implements Inventory {
+              public static final EquipmentSlot[] SLOTS = new EquipmentSlot[]{
+                      EquipmentSlot.HEAD,
+                      EquipmentSlot.CHEST,
+                      EquipmentSlot.LEGS,
+                      EquipmentSlot.FEET,
+                      EquipmentSlot.MAINHAND,
+                      EquipmentSlot.OFFHAND
+              };
+
+              private final HelperEntity entity;
+
+              public HelperEquipmentInventory(HelperEntity entity) {
+                  this.entity = entity;
+              }
+
+              @Override
+              public int size() {
+                  return SLOTS.length;
+              }
+
+              @Override
+              public boolean isEmpty() {
+                  for (EquipmentSlot slot : SLOTS) {
+                      if (!this.entity.getEquippedStack(slot).isEmpty()) {
+                          return false;
+                      }
+                  }
+                  return true;
+              }
+
+              @Override
+              public ItemStack getStack(int slot) {
+                  if (slot < 0 || slot >= SLOTS.length) {
+                      return ItemStack.EMPTY;
+                  }
+                  return this.entity.getEquippedStack(SLOTS[slot]);
+              }
+
+              @Override
+              public ItemStack removeStack(int slot, int amount) {
+                  ItemStack current = getStack(slot);
+                  if (current.isEmpty() || amount <= 0) {
+                      return ItemStack.EMPTY;
+                  }
+                  ItemStack split = current.split(amount);
+                  if (current.isEmpty()) {
+                      this.entity.equipStack(SLOTS[slot], ItemStack.EMPTY);
+                  } else {
+                      this.entity.equipStack(SLOTS[slot], current);
+                  }
+                  return split;
+              }
+
+              @Override
+              public ItemStack removeStack(int slot) {
+                  ItemStack current = getStack(slot);
+                  if (current.isEmpty()) {
+                      return ItemStack.EMPTY;
+                  }
+                  this.entity.equipStack(SLOTS[slot], ItemStack.EMPTY);
+                  return current;
+              }
+
+              @Override
+              public void setStack(int slot, ItemStack stack) {
+                  if (slot < 0 || slot >= SLOTS.length) {
+                      return;
+                  }
+                  this.entity.equipStack(SLOTS[slot], stack);
+              }
+
+              @Override
+              public void markDirty() {
+              }
+
+              @Override
+              public boolean canPlayerUse(PlayerEntity player) {
+                  return this.entity.isAlive() && !this.entity.isRemoved() && player.squaredDistanceTo(this.entity) <= 144.0;
+              }
+
+              @Override
+              public void clear() {
+                  for (EquipmentSlot slot : SLOTS) {
+                      this.entity.equipStack(slot, ItemStack.EMPTY);
+                  }
+              }
+          }
+          EOF
+
+      - name: Block 12 - HelperScreenHandler (1/3)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/screen/HelperScreenHandler.java
+          package com.helperbot.screen;
+
+          import com.helperbot.HelperBotMod;
+          import com.helperbot.entity.HelperEntity;
+          import com.helperbot.entity.HelperEquipmentInventory;
+          import net.minecraft.component.DataComponentTypes;
+          import net.minecraft.component.type.EquippableComponent;
+          import net.minecraft.entity.EquipmentSlot;
+          import net.minecraft.entity.player.PlayerEntity;
+          import net.minecraft.entity.player.PlayerInventory;
+          import net.minecraft.inventory.Inventory;
+          import net.minecraft.inventory.SimpleInventory;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.screen.ArrayPropertyDelegate;
+          import net.minecraft.screen.PropertyDelegate;
+          import net.minecraft.screen.ScreenHandler;
+          import net.minecraft.screen.slot.Slot;
+
+          public class HelperScreenHandler extends ScreenHandler {
+              public static final int PAGE_SIZE = 50;
+              public static final int TOTAL_PAGES = 2;
+
+              private final Inventory storage;
+              private final Inventory equipment;
+              private final PropertyDelegate properties;
+
+              public HelperScreenHandler(int syncId, PlayerInventory playerInventory) {
+                  this(syncId, playerInventory, new SimpleInventory(HelperEntity.STORAGE_SIZE), new SimpleInventory(6), new ArrayPropertyDelegate(1));
+              }
+
+              public HelperScreenHandler(int syncId, PlayerInventory playerInventory, Inventory storage, Inventory equipment, PropertyDelegate properties) {
+                  super(HelperBotMod.HELPER_SCREEN_HANDLER, syncId);
+                  checkSize(storage, HelperEntity.STORAGE_SIZE);
+                  checkSize(equipment, 6);
+                  checkDataCount(properties, 1);
+
+                  this.storage = storage;
+                  this.equipment = equipment;
+                  this.properties = properties;
+                  this.addProperties(properties);
+
+                  for (int i = 0; i < 4; i++) {
+                      EquipmentSlot armorSlot = HelperEquipmentInventory.SLOTS[i];
+                      this.addSlot(new ArmorEquipmentSlot(equipment, i, 8, 24 + i * 18, armorSlot));
+                  }
+
+                  this.addSlot(new Slot(equipment, 4, 8, 100));
+                  this.addSlot(new Slot(equipment, 5, 8, 118));
+
+                  for (int row = 0; row < 5; row++) {
+                      for (int col = 0; col < 10; col++) {
+                          int localIndex = row * 10 + col;
+                          this.addSlot(new PagedStorageSlot(this, storage, localIndex, 36 + col * 18, 24 + row * 18));
+                      }
+                  }
+
+                  for (int row = 0; row < 3; row++) {
+                      for (int col = 0; col < 9; col++) {
+                          this.addSlot(new Slot(playerInventory, col + row * 9 + 9, 36 + col * 18, 146 + row * 18));
+                      }
+                  }
+
+                  for (int col = 0; col < 9; col++) {
+                      this.addSlot(new Slot(playerInventory, col, 36 + col * 18, 204));
+                  }
+              }
+          EOF
+
+      - name: Block 13 - HelperScreenHandler (2/3)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/screen/HelperScreenHandler.java
+
+              public int getPage() {
+                  return Math.max(0, Math.min(TOTAL_PAGES - 1, this.properties.get(0)));
+              }
+
+              @Override
+              public boolean onButtonClick(PlayerEntity player, int id) {
+                  if (id >= 0 && id < TOTAL_PAGES) {
+                      this.properties.set(0, id);
+                      this.sendContentUpdates();
+                      return true;
+                  }
+                  return false;
+              }
+
+              @Override
+              public boolean canUse(PlayerEntity player) {
+                  return this.equipment.canPlayerUse(player) && this.storage.canPlayerUse(player);
+              }
+
+              private int getArmorSlotIndex(EquipmentSlot slot) {
+                  return switch (slot) {
+                      case HEAD -> 0;
+                      case CHEST -> 1;
+                      case LEGS -> 2;
+                      case FEET -> 3;
+                      default -> -1;
+                  };
+              }
+
+              @Override
+              public ItemStack quickMove(PlayerEntity player, int slotIndex) {
+                  ItemStack result = ItemStack.EMPTY;
+                  Slot slot = this.slots.get(slotIndex);
+                  if (slot != null && slot.hasStack()) {
+                      ItemStack original = slot.getStack();
+                      result = original.copy();
+
+                      if (slotIndex < 56) {
+                          if (!this.insertItem(original, 56, 92, true)) {
+                              return ItemStack.EMPTY;
+                          }
+                      } else {
+                          boolean equipped = false;
+                          EquippableComponent eq = original.get(DataComponentTypes.EQUIPPABLE);
+                          if (eq != null) {
+                              int armorIdx = getArmorSlotIndex(eq.slot());
+                              if (armorIdx >= 0 && !this.slots.get(armorIdx).hasStack()) {
+                                  equipped = this.insertItem(original, armorIdx, armorIdx + 1, false);
+                              }
+                          }
+                          if (!equipped) {
+                              if (!this.insertItem(original, 6, 56, false)) {
+                                  if (slotIndex < 83) {
+                                      if (!this.insertItem(original, 83, 92, false)) {
+                                          return ItemStack.EMPTY;
+                                      }
+                                  } else if (!this.insertItem(original, 56, 83, false)) {
+                                      return ItemStack.EMPTY;
+                                  }
+                              }
+                          }
+                      }
+
+                      if (original.isEmpty()) {
+                          slot.setStack(ItemStack.EMPTY);
+                      } else {
+                          slot.markDirty();
+                      }
+
+                      if (original.getCount() == result.getCount()) {
+                          return ItemStack.EMPTY;
+                      }
+                      slot.onTakeItem(player, original);
+                  }
+                  return result;
+              }
+          EOF
+
+      - name: Block 14 - HelperScreenHandler (3/3)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/screen/HelperScreenHandler.java
+
+              private static class ArmorEquipmentSlot extends Slot {
+                  private final EquipmentSlot requiredSlot;
+
+                  public ArmorEquipmentSlot(Inventory inventory, int index, int x, int y, EquipmentSlot requiredSlot) {
+                      super(inventory, index, x, y);
+                      this.requiredSlot = requiredSlot;
+                  }
+
+                  @Override
+                  public int getMaxItemCount() {
+                      return 1;
+                  }
+
+                  @Override
+                  public boolean canInsert(ItemStack stack) {
+                      EquippableComponent eq = stack.get(DataComponentTypes.EQUIPPABLE);
+                      return eq != null && eq.slot() == this.requiredSlot;
+                  }
+              }
+
+              private static class PagedStorageSlot extends Slot {
+                  private final HelperScreenHandler handler;
+                  private final int localIndex;
+
+                  public PagedStorageSlot(HelperScreenHandler handler, Inventory inventory, int localIndex, int x, int y) {
+                      super(inventory, localIndex, x, y);
+                      this.handler = handler;
+                      this.localIndex = localIndex;
+                  }
+
+                  private int actualIndex() {
+                      return this.handler.getPage() * PAGE_SIZE + this.localIndex;
+                  }
+
+                  @Override
+                  public ItemStack getStack() {
+                      return this.inventory.getStack(actualIndex());
+                  }
+
+                  @Override
+                  public void setStackNoCallbacks(ItemStack stack) {
+                      this.inventory.setStack(actualIndex(), stack);
+                      this.markDirty();
+                  }
+
+                  @Override
+                  public ItemStack takeStack(int amount) {
+                      return this.inventory.removeStack(actualIndex(), amount);
+                  }
+
+                  @Override
+                  public boolean hasStack() {
+                      return !this.getStack().isEmpty();
+                  }
+
+                  @Override
+                  public int getMaxItemCount() {
+                      return this.inventory.getMaxCountPerStack();
+                  }
+              }
+          }
+          EOF
+
+      - name: Block 15 - HelperEntity (1/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/entity/HelperEntity.java
+          package com.helperbot.entity;
+
+          import com.helperbot.screen.HelperScreenHandler;
+          import com.helperbot.skin.HelperSkinRegistry;
+          import net.minecraft.block.Block;
+          import net.minecraft.block.BlockState;
+          import net.minecraft.block.entity.BlockEntity;
+          import net.minecraft.entity.EntityType;
+          import net.minecraft.entity.EquipmentSlot;
+          import net.minecraft.entity.ItemEntity;
+          import net.minecraft.entity.ai.goal.LookAroundGoal;
+          import net.minecraft.entity.ai.goal.LookAtEntityGoal;
+          import net.minecraft.entity.ai.goal.SwimGoal;
+          import net.minecraft.entity.attribute.DefaultAttributeContainer;
+          import net.minecraft.entity.attribute.EntityAttributes;
+          import net.minecraft.entity.damage.DamageSource;
+          import net.minecraft.entity.data.DataTracker;
+          import net.minecraft.entity.data.TrackedData;
+          import net.minecraft.entity.data.TrackedDataHandlerRegistry;
+          import net.minecraft.entity.mob.HostileEntity;
+          import net.minecraft.entity.mob.MobEntity;
+          import net.minecraft.entity.mob.PathAwareEntity;
+          import net.minecraft.entity.player.PlayerEntity;
+          import net.minecraft.inventory.Inventories;
+          import net.minecraft.inventory.Inventory;
+          import net.minecraft.inventory.SimpleInventory;
+          import net.minecraft.item.BlockItem;
+          import net.minecraft.item.Item;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.registry.Registries;
+          import net.minecraft.screen.ArrayPropertyDelegate;
+          import net.minecraft.screen.SimpleNamedScreenHandlerFactory;
+          import net.minecraft.server.network.ServerPlayerEntity;
+          import net.minecraft.server.world.ServerWorld;
+          import net.minecraft.sound.BlockSoundGroup;
+          import net.minecraft.sound.SoundCategory;
+          import net.minecraft.storage.ReadView;
+          import net.minecraft.storage.WriteView;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.ActionResult;
+          import net.minecraft.util.Hand;
+          import net.minecraft.util.Identifier;
+          import net.minecraft.util.ItemScatterer;
+          import net.minecraft.util.math.BlockPos;
+          import net.minecraft.util.math.Box;
+          import net.minecraft.util.math.Direction;
+          import net.minecraft.util.math.Vec3d;
+          import net.minecraft.world.World;
+          import org.jetbrains.annotations.Nullable;
+
+          import java.util.ArrayDeque;
+          import java.util.Comparator;
+          import java.util.LinkedHashSet;
+          import java.util.List;
+          import java.util.Queue;
+          import java.util.Set;
+          import java.util.UUID;
+          EOF
+
+      - name: Block 16 - HelperEntity (2/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+          public class HelperEntity extends PathAwareEntity {
+              public static final int STORAGE_SIZE = 100;
+
+              private static final TrackedData<String> SKIN_ID = DataTracker.registerData(HelperEntity.class, TrackedDataHandlerRegistry.STRING);
+              private static final TrackedData<Boolean> SLIM_SKIN = DataTracker.registerData(HelperEntity.class, TrackedDataHandlerRegistry.BOOLEAN);
+
+              private final SimpleInventory storage = new SimpleInventory(STORAGE_SIZE);
+              private final HelperEquipmentInventory equipmentInventory = new HelperEquipmentInventory(this);
+              private final Set<Identifier> mineFilter = new LinkedHashSet<>();
+
+              private HelperTask task = HelperTask.IDLE;
+              private BlockPos homePos = BlockPos.ORIGIN;
+              private boolean hasHomePos = false;
+
+              @Nullable
+              private UUID followTargetUuid = null;
+              private boolean autoTeleport = true;
+              private int teleportCooldown = 0;
+
+              private int mineRadius = 4;
+              private int actionCooldown = 0;
+              private int regenTicker = 0;
+              private int pickupTicker = 0;
+              private int notifyCooldown = 0;
+
+              private final Queue<BlockPos> buildQueue = new ArrayDeque<>();
+              private String buildShape = "wall";
+              private int buildParam1 = 5;
+              private int buildParam2 = 3;
+              private Direction buildFacing = Direction.NORTH;
+
+              public HelperEntity(EntityType<? extends PathAwareEntity> entityType, World world) {
+                  super(entityType, world);
+                  this.setPersistent();
+                  for (EquipmentSlot slot : HelperEquipmentInventory.SLOTS) {
+                      this.setEquipmentDropChance(slot, 1.0f);
+                  }
+              }
+
+              @Override
+              protected void initDataTracker(DataTracker.Builder builder) {
+                  super.initDataTracker(builder);
+                  builder.add(SKIN_ID, HelperSkinRegistry.DEFAULT_ID);
+                  builder.add(SLIM_SKIN, false);
+              }
+
+              public static DefaultAttributeContainer.Builder createHelperAttributes() {
+                  return MobEntity.createMobAttributes()
+                          .add(EntityAttributes.MAX_HEALTH, 40.0)
+                          .add(EntityAttributes.MOVEMENT_SPEED, 0.34)
+                          .add(EntityAttributes.ATTACK_DAMAGE, 6.0)
+                          .add(EntityAttributes.FOLLOW_RANGE, 28.0);
+              }
+
+              @Override
+              protected void initGoals() {
+                  this.goalSelector.add(0, new SwimGoal(this));
+                  this.goalSelector.add(8, new LookAtEntityGoal(this, PlayerEntity.class, 8.0f));
+                  this.goalSelector.add(9, new LookAroundGoal(this));
+              }
+
+              @Override
+              public boolean canImmediatelyDespawn(double distanceSquared) {
+                  return false;
+              }
+          EOF
+
+      - name: Block 17 - HelperEntity (3/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              public String getSkinId() {
+                  return this.dataTracker.get(SKIN_ID);
+              }
+
+              public boolean isSlimSkin() {
+                  return this.dataTracker.get(SLIM_SKIN);
+              }
+
+              public void setSkin(@Nullable String skinId, boolean slim) {
+                  this.dataTracker.set(SKIN_ID, (skinId == null || skinId.isBlank()) ? HelperSkinRegistry.DEFAULT_ID : skinId);
+                  this.dataTracker.set(SLIM_SKIN, slim);
+              }
+
+              public SimpleInventory getStorage() {
+                  return this.storage;
+              }
+
+              public HelperTask getTask() {
+                  return this.task;
+              }
+
+              public BlockPos getHomePos() {
+                  return this.homePos;
+              }
+
+              public void setHomePos(BlockPos pos) {
+                  this.homePos = pos.toImmutable();
+                  this.hasHomePos = true;
+              }
+
+              public void setFollowTarget(@Nullable UUID playerUuid) {
+                  this.followTargetUuid = playerUuid;
+              }
+
+              public boolean isAutoTeleport() {
+                  return this.autoTeleport;
+              }
+
+              public void setAutoTeleport(boolean enabled) {
+                  this.autoTeleport = enabled;
+              }
+
+              public Set<Identifier> getMineFilter() {
+                  return this.mineFilter;
+              }
+
+              public boolean addMineBlock(Block block) {
+                  return this.mineFilter.add(Registries.BLOCK.getId(block));
+              }
+
+              public boolean removeMineBlock(Block block) {
+                  return this.mineFilter.remove(Registries.BLOCK.getId(block));
+              }
+
+              public void clearMineFilter() {
+                  this.mineFilter.clear();
+              }
+
+              public void openInventoryScreen(ServerPlayerEntity player) {
+                  player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
+                          (syncId, playerInv, p) -> new HelperScreenHandler(
+                                  syncId,
+                                  playerInv,
+                                  this.storage,
+                                  this.equipmentInventory,
+                                  new ArrayPropertyDelegate(1)
+                          ),
+                          Text.literal(getHelperLabel() + " — 100 слотов")
+                  ));
+              }
+          EOF
+
+      - name: Block 18 - HelperEntity (4/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              public void assignTask(HelperTask newTask, BlockPos anchorPos) {
+                  if (this.getEntityWorld() instanceof ServerWorld serverWorld && this.task == HelperTask.CHUNKLOAD && newTask != HelperTask.CHUNKLOAD) {
+                      ChunkLoadManager.releaseChunks(serverWorld, this.getUuid());
+                  }
+                  this.task = newTask;
+                  this.setHomePos(anchorPos);
+                  this.actionCooldown = 0;
+                  this.getNavigation().stop();
+
+                  if (newTask == HelperTask.BUILD && this.buildQueue.isEmpty()) {
+                      this.configureBuild(this.buildShape, this.buildParam1, this.buildParam2, this.getHorizontalFacing());
+                  }
+              }
+
+              public void setMineRadius(int radius) {
+                  this.mineRadius = Math.max(1, Math.min(16, radius));
+              }
+
+              public void configureBuild(String shape, int param1, int param2, Direction facing) {
+                  this.buildShape = shape.toLowerCase();
+                  this.buildParam1 = Math.max(1, Math.min(20, param1));
+                  this.buildParam2 = Math.max(1, Math.min(15, param2));
+                  this.buildFacing = facing.getAxis().isHorizontal() ? facing : Direction.NORTH;
+                  this.rebuildBlueprint();
+              }
+
+              private void rebuildBlueprint() {
+                  this.buildQueue.clear();
+                  Direction forward = this.buildFacing;
+                  Direction right = forward.rotateYClockwise();
+                  BlockPos start = this.homePos.offset(forward, 2);
+
+                  switch (this.buildShape) {
+                      case "floor" -> {
+                          for (int x = 0; x < this.buildParam1; x++) {
+                              for (int z = 0; z < this.buildParam2; z++) {
+                                  this.buildQueue.add(start.offset(right, x).offset(forward, z));
+                              }
+                          }
+                      }
+                      case "box" -> {
+                          int size = this.buildParam1;
+                          int doorX = size / 2;
+                          for (int y = 0; y < size; y++) {
+                              for (int x = 0; x < size; x++) {
+                                  for (int z = 0; z < size; z++) {
+                                      boolean isWall = x == 0 || x == size - 1 || z == 0 || z == size - 1;
+                                      boolean isRoof = y == size - 1;
+                                      boolean isDoor = z == 0 && x == doorX && (y == 0 || y == 1);
+                                      if ((isWall || isRoof) && !isDoor) {
+                                          this.buildQueue.add(start.offset(right, x).offset(forward, z).up(y));
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                      default -> {
+                          for (int y = 0; y < this.buildParam2; y++) {
+                              for (int x = 0; x < this.buildParam1; x++) {
+                                  this.buildQueue.add(start.offset(right, x).up(y));
+                              }
+                          }
+                      }
+                  }
+              }
+          EOF
+
+      - name: Block 19 - HelperEntity (5/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              @Override
+              protected void mobTick(ServerWorld world) {
+                  super.mobTick(world);
+
+                  if (!this.hasHomePos) {
+                      this.setHomePos(this.getBlockPos());
+                  }
+
+                  if (this.actionCooldown > 0) {
+                      this.actionCooldown--;
+                  }
+                  if (this.notifyCooldown > 0) {
+                      this.notifyCooldown--;
+                  }
+                  if (this.teleportCooldown > 0) {
+                      this.teleportCooldown--;
+                  }
+
+                  this.regenTicker++;
+                  if (this.regenTicker >= 40) {
+                      this.regenTicker = 0;
+                      if (this.getHealth() < this.getMaxHealth()) {
+                          this.heal(0.5f);
+                      }
+                  }
+
+                  this.pickupTicker++;
+                  if (this.pickupTicker >= 10) {
+                      this.pickupTicker = 0;
+                      tickPickupItems(world);
+                  }
+
+                  if (this.task == HelperTask.CHUNKLOAD) {
+                      ChunkLoadManager.updateChunks(world, this.getUuid(), this.getChunkPos(), 1);
+                  } else {
+                      ChunkLoadManager.releaseChunks(world, this.getUuid());
+                  }
+
+                  switch (this.task) {
+                      case IDLE -> {
+                      }
+                      case FOLLOW -> tickFollow(world);
+                      case CHUNKLOAD -> tickChunkLoad();
+                      case FIGHT -> tickFight(world);
+                      case MINE -> tickMine(world);
+                      case BUILD -> tickBuild(world);
+                  }
+              }
+
+              private void tickPickupItems(ServerWorld world) {
+                  Box box = this.getBoundingBox().expand(2.5, 1.5, 2.5);
+                  List<ItemEntity> items = world.getEntitiesByClass(
+                          ItemEntity.class,
+                          box,
+                          item -> item.isAlive() && !item.isRemoved() && item.age >= 10 && !item.getStack().isEmpty()
+                  );
+                  for (ItemEntity itemEntity : items) {
+                      ItemStack stack = itemEntity.getStack();
+                      ItemStack leftover = this.storage.addStack(stack.copy());
+                      if (leftover.isEmpty()) {
+                          itemEntity.discard();
+                      } else if (leftover.getCount() != stack.getCount()) {
+                          itemEntity.setStack(leftover);
+                      }
+                  }
+              }
+          EOF
+
+      - name: Block 20 - HelperEntity (6/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              private void tickFollow(ServerWorld world) {
+                  if (this.followTargetUuid == null) {
+                      return;
+                  }
+
+                  ServerPlayerEntity owner = world.getServer().getPlayerManager().getPlayer(this.followTargetUuid);
+                  if (owner == null || !owner.isAlive() || owner.isSpectator() || owner.getEntityWorld() != world) {
+                      this.getNavigation().stop();
+                      return;
+                  }
+
+                  this.getLookControl().lookAt(owner, 30.0f, 30.0f);
+                  double distSq = this.squaredDistanceTo(owner);
+
+                  if (this.autoTeleport && distSq > 256.0 && this.teleportCooldown <= 0) {
+                      BlockPos safePos = findSafeTeleportPos(world, owner.getBlockPos());
+                      if (safePos != null) {
+                          this.requestTeleport(safePos.getX() + 0.5, safePos.getY(), safePos.getZ() + 0.5);
+                          this.onLanding();
+                          this.getNavigation().stop();
+                          this.setHomePos(safePos);
+                          this.teleportCooldown = 20;
+                          return;
+                      } else if (owner.isOnGround() || distSq > 576.0) {
+                          this.requestTeleport(owner.getX(), owner.getY(), owner.getZ());
+                          this.onLanding();
+                          this.getNavigation().stop();
+                          this.setHomePos(owner.getBlockPos());
+                          this.teleportCooldown = 20;
+                          return;
+                      }
+                  }
+
+                  if (distSq > 9.0) {
+                      double speed = distSq > 64.0 ? 1.35 : 1.15;
+                      this.getNavigation().startMovingTo(owner, speed);
+                      this.setHomePos(this.getBlockPos());
+                  } else {
+                      this.getNavigation().stop();
+                  }
+              }
+
+              @Nullable
+              private BlockPos findSafeTeleportPos(ServerWorld world, BlockPos center) {
+                  for (int attempt = 0; attempt < 16; attempt++) {
+                      int dx = this.random.nextBetween(-3, 3);
+                      int dz = this.random.nextBetween(-3, 3);
+                      if (Math.abs(dx) <= 1 && Math.abs(dz) <= 1) {
+                          continue;
+                      }
+                      for (int dy = 2; dy >= -2; dy--) {
+                          BlockPos candidate = center.add(dx, dy, dz);
+                          if (isSafeTeleportSpot(world, candidate)) {
+                              return candidate;
+                          }
+                      }
+                  }
+                  return isSafeTeleportSpot(world, center) ? center : null;
+              }
+
+              private boolean isSafeTeleportSpot(ServerWorld world, BlockPos pos) {
+                  BlockPos below = pos.down();
+                  BlockPos above = pos.up();
+                  if (!world.isInBuildLimit(pos) || !world.isInBuildLimit(below) || !world.isInBuildLimit(above)) {
+                      return false;
+                  }
+                  boolean solidGround = !world.getBlockState(below).getCollisionShape(world, below).isEmpty();
+                  boolean freeFeet = world.getBlockState(pos).getCollisionShape(world, pos).isEmpty() && world.getFluidState(pos).isEmpty();
+                  boolean freeHead = world.getBlockState(above).getCollisionShape(world, above).isEmpty() && world.getFluidState(above).isEmpty();
+                  return solidGround && freeFeet && freeHead;
+              }
+
+              private void tickChunkLoad() {
+                  if (this.squaredDistanceTo(Vec3d.ofBottomCenter(this.homePos)) > 2.25) {
+                      this.getNavigation().startMovingTo(this.homePos.getX() + 0.5, this.homePos.getY(), this.homePos.getZ() + 0.5, 1.0);
+                  } else {
+                      this.getNavigation().stop();
+                  }
+              }
+          EOF
+
+      - name: Block 21 - HelperEntity (7/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              private void tickFight(ServerWorld world) {
+                  Box searchBox = new Box(this.homePos).expand(16.0);
+                  List<HostileEntity> hostiles = world.getEntitiesByClass(
+                          HostileEntity.class,
+                          searchBox,
+                          entity -> entity.isAlive() && !entity.isRemoved()
+                  );
+
+                  HostileEntity target = hostiles.stream()
+                          .min(Comparator.comparingDouble(this::squaredDistanceTo))
+                          .orElse(null);
+
+                  if (target != null) {
+                      this.getLookControl().lookAt(target, 30.0f, 30.0f);
+                      double distSq = this.squaredDistanceTo(target);
+                      if (distSq <= 6.76) {
+                          this.getNavigation().stop();
+                          if (this.actionCooldown <= 0) {
+                              this.swingHand(Hand.MAIN_HAND);
+                              this.tryAttack(world, target);
+                              this.actionCooldown = 14;
+                          }
+                      } else {
+                          this.getNavigation().startMovingTo(target, 1.15);
+                      }
+                  } else if (this.squaredDistanceTo(Vec3d.ofBottomCenter(this.homePos)) > 16.0) {
+                      this.getNavigation().startMovingTo(this.homePos.getX() + 0.5, this.homePos.getY(), this.homePos.getZ() + 0.5, 1.0);
+                  }
+              }
+
+              private void tickMine(ServerWorld world) {
+                  BlockPos targetPos = findNextMineBlock(world);
+                  if (targetPos == null) {
+                      this.task = HelperTask.IDLE;
+                      notifyNearbyPlayers(world, "Помощник " + getHelperLabel() + " завершил копку в радиусе " + this.mineRadius + ".");
+                      return;
+                  }
+
+                  Vec3d center = Vec3d.ofCenter(targetPos);
+                  this.getLookControl().lookAt(center.x, center.y, center.z);
+                  double distSq = this.squaredDistanceTo(center);
+
+                  if (distSq <= 16.0) {
+                      this.getNavigation().stop();
+                      if (this.actionCooldown <= 0) {
+                          BlockState state = world.getBlockState(targetPos);
+                          List<ItemStack> drops = Block.getDroppedStacks(state, world, targetPos, null, this, this.getMainHandStack());
+                          this.swingHand(Hand.MAIN_HAND);
+                          world.breakBlock(targetPos, false, this);
+
+                          for (ItemStack drop : drops) {
+                              ItemStack leftover = this.storage.addStack(drop);
+                              if (!leftover.isEmpty()) {
+                                  Block.dropStack(world, targetPos, leftover);
+                              }
+                          }
+
+                          boolean hasTool = !this.getMainHandStack().isEmpty();
+                          this.actionCooldown = hasTool ? 10 : 20;
+                      }
+                  } else {
+                      this.getNavigation().startMovingTo(center.x, targetPos.getY(), center.z, 1.05);
+                  }
+              }
+          EOF
+
+      - name: Block 22 - HelperEntity (8/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              @Nullable
+              private BlockPos findNextMineBlock(ServerWorld world) {
+                  int minY = this.homePos.getY() - this.mineRadius;
+                  int maxY = this.mineFilter.isEmpty() ? this.homePos.getY() + 2 : this.homePos.getY() + this.mineRadius;
+
+                  for (int y = maxY; y >= minY; y--) {
+                      BlockPos closestInLayer = null;
+                      double closestDistSq = Double.MAX_VALUE;
+
+                      for (int dx = -this.mineRadius; dx <= this.mineRadius; dx++) {
+                          for (int dz = -this.mineRadius; dz <= this.mineRadius; dz++) {
+                              BlockPos pos = new BlockPos(this.homePos.getX() + dx, y, this.homePos.getZ() + dz);
+                              if (!world.isInBuildLimit(pos)) {
+                                  continue;
+                              }
+                              if (isMineable(world, pos)) {
+                                  double distSq = this.squaredDistanceTo(Vec3d.ofCenter(pos));
+                                  if (distSq < closestDistSq) {
+                                      closestDistSq = distSq;
+                                      closestInLayer = pos;
+                                  }
+                              }
+                          }
+                      }
+
+                      if (closestInLayer != null) {
+                          return closestInLayer;
+                      }
+                  }
+                  return null;
+              }
+
+              private boolean isMineable(ServerWorld world, BlockPos pos) {
+                  BlockState state = world.getBlockState(pos);
+                  if (state.isAir() || !state.getFluidState().isEmpty()) {
+                      return false;
+                  }
+                  if (state.getHardness(world, pos) < 0.0f) {
+                      return false;
+                  }
+                  if (world.getBlockEntity(pos) != null) {
+                      return false;
+                  }
+                  if (!this.mineFilter.isEmpty()) {
+                      Identifier blockId = Registries.BLOCK.getId(state.getBlock());
+                      return this.mineFilter.contains(blockId);
+                  }
+                  return true;
+              }
+          EOF
+
+      - name: Block 23 - HelperEntity (tickBuild)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              private void tickBuild(ServerWorld world) {
+                  while (!this.buildQueue.isEmpty()) {
+                      BlockPos peek = this.buildQueue.peek();
+                      if (!world.getBlockState(peek).isReplaceable()) {
+                          this.buildQueue.poll();
+                      } else {
+                          break;
+                      }
+                  }
+
+                  if (this.buildQueue.isEmpty()) {
+                      this.task = HelperTask.IDLE;
+                      notifyNearbyPlayers(world, "Помощник " + getHelperLabel() + " завершил строительство!");
+                      return;
+                  }
+
+                  ItemStack held = this.getMainHandStack();
+                  if (held.isEmpty() || !(held.getItem() instanceof BlockItem)) {
+                      if (!restockBlockFromStorage(null)) {
+                          restockBlockFromNearbyChests(world, null);
+                      }
+                      held = this.getMainHandStack();
+                      if (held.isEmpty() || !(held.getItem() instanceof BlockItem)) {
+                          if (this.notifyCooldown <= 0) {
+                              notifyNearbyPlayers(world, "Помощнику " + getHelperLabel() + " нужны блоки в инвентаре (ПКМ по помощнику) или в сундуке рядом!");
+                              this.notifyCooldown = 200;
+                          }
+                          return;
+                      }
+                  }
+
+                  BlockItem blockItem = (BlockItem) held.getItem();
+                  BlockPos targetPos = this.buildQueue.peek();
+                  Vec3d center = Vec3d.ofCenter(targetPos);
+                  this.getLookControl().lookAt(center.x, center.y, center.z);
+                  double distSq = this.squaredDistanceTo(center);
+
+                  if (distSq <= 20.25) {
+                      this.getNavigation().stop();
+                      if (this.actionCooldown <= 0) {
+                          if (this.getBoundingBox().intersects(new Box(targetPos))) {
+                              this.setPosition(this.getX(), targetPos.getY() + 1.0, this.getZ());
+                          }
+
+                          BlockState placeState = blockItem.getBlock().getDefaultState();
+                          world.setBlockState(targetPos, placeState);
+                          BlockSoundGroup soundGroup = placeState.getSoundGroup();
+                          world.playSound(
+                                  this,
+                                  targetPos,
+                                  soundGroup.getPlaceSound(),
+                                  SoundCategory.BLOCKS,
+                                  (soundGroup.getVolume() + 1.0f) / 2.0f,
+                                  soundGroup.getPitch() * 0.8f
+                          );
+
+                          this.swingHand(Hand.MAIN_HAND);
+                          this.buildQueue.poll();
+
+                          Item usedItem = held.getItem();
+                          held.decrement(1);
+                          if (held.isEmpty()) {
+                              if (!restockBlockFromStorage(usedItem)) {
+                                  restockBlockFromNearbyChests(world, usedItem);
+                              }
+                          }
+
+                          this.actionCooldown = 8;
+                      }
+                  } else {
+                      this.getNavigation().startMovingTo(center.x, targetPos.getY(), center.z, 1.05);
+                  }
+              }
+          EOF
+
+      - name: Block 24 - HelperEntity (Chests & Interact)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              private boolean restockBlockFromStorage(@Nullable Item preferredItem) {
+                  for (int slot = 0; slot < this.storage.size(); slot++) {
+                      ItemStack stack = this.storage.getStack(slot);
+                      if (!stack.isEmpty() && stack.getItem() instanceof BlockItem) {
+                          if (preferredItem == null || stack.isOf(preferredItem)) {
+                              this.setStackInHand(Hand.MAIN_HAND, stack.copy());
+                              this.storage.setStack(slot, ItemStack.EMPTY);
+                              this.storage.markDirty();
+                              return true;
+                          }
+                      }
+                  }
+                  return false;
+              }
+
+              private boolean restockBlockFromNearbyChests(ServerWorld world, @Nullable Item preferredItem) {
+                  BlockPos origin = this.getBlockPos();
+                  int radius = 6;
+
+                  for (int dx = -radius; dx <= radius; dx++) {
+                      for (int dy = -2; dy <= 2; dy++) {
+                          for (int dz = -radius; dz <= radius; dz++) {
+                              BlockPos pos = origin.add(dx, dy, dz);
+                              BlockEntity be = world.getBlockEntity(pos);
+                              if (be instanceof Inventory inv) {
+                                  for (int slot = 0; slot < inv.size(); slot++) {
+                                      ItemStack stack = inv.getStack(slot);
+                                      if (!stack.isEmpty() && stack.getItem() instanceof BlockItem) {
+                                          if (preferredItem == null || stack.isOf(preferredItem)) {
+                                              this.setStackInHand(Hand.MAIN_HAND, stack.copy());
+                                              inv.setStack(slot, ItemStack.EMPTY);
+                                              inv.markDirty();
+                                              return true;
+                                          }
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  }
+                  return false;
+              }
+
+              private void notifyNearbyPlayers(ServerWorld world, String message) {
+                  Box box = this.getBoundingBox().expand(32.0);
+                  List<PlayerEntity> players = world.getEntitiesByClass(PlayerEntity.class, box, PlayerEntity::isAlive);
+                  for (PlayerEntity player : players) {
+                      player.sendMessage(Text.literal("§e[Помощник] §f" + message), false);
+                  }
+              }
+
+              public String getHelperLabel() {
+                  return this.getCustomName() != null ? this.getCustomName().getString() : "Бот";
+              }
+
+              @Override
+              protected ActionResult interactMob(PlayerEntity player, Hand hand) {
+                  if (hand != Hand.MAIN_HAND) {
+                      return ActionResult.PASS;
+                  }
+                  if (this.getEntityWorld().isClient()) {
+                      return ActionResult.SUCCESS;
+                  }
+
+                  ItemStack playerStack = player.getStackInHand(hand);
+
+                  if (player.isSneaking() && playerStack.isEmpty()) {
+                      HelperTask next = this.task.next();
+                      if (next == HelperTask.FOLLOW) {
+                          this.setFollowTarget(player.getUuid());
+                      }
+                      this.assignTask(next, this.getBlockPos());
+                      player.sendMessage(Text.literal("§a[" + getHelperLabel() + "] §fНовый режим: §e" + next.getDisplayName()), false);
+                      return ActionResult.SUCCESS;
+                  }
+
+                  if (player instanceof ServerPlayerEntity serverPlayer) {
+                      this.openInventoryScreen(serverPlayer);
+                  }
+                  return ActionResult.SUCCESS;
+              }
+
+              @Override
+              public void onDeath(DamageSource damageSource) {
+                  super.onDeath(damageSource);
+                  if (this.getEntityWorld() instanceof ServerWorld serverWorld) {
+                      ItemScatterer.spawn(serverWorld, this, this.storage);
+                      this.storage.clear();
+                  }
+              }
+
+              @Override
+              protected void onRemoval(ServerWorld world, RemovalReason reason) {
+                  ChunkLoadManager.releaseChunks(world, this.getUuid());
+                  super.onRemoval(world, reason);
+              }
+          EOF
+
+      - name: Block 25 - HelperEntity (Save/Load Data)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              @Override
+              protected void writeCustomData(WriteView view) {
+                  super.writeCustomData(view);
+                  Inventories.writeData(view, this.storage.getHeldStacks(), true);
+                  view.putString("HelperTask", this.task.name());
+                  view.putBoolean("HasHomePos", this.hasHomePos);
+                  view.putInt("HomeX", this.homePos.getX());
+                  view.putInt("HomeY", this.homePos.getY());
+                  view.putInt("HomeZ", this.homePos.getZ());
+                  view.putInt("MineRadius", this.mineRadius);
+                  view.putBoolean("AutoTeleport", this.autoTeleport);
+                  view.putString("FollowTarget", this.followTargetUuid != null ? this.followTargetUuid.toString() : "");
+                  view.putString("BuildShape", this.buildShape);
+                  view.putInt("BuildParam1", this.buildParam1);
+                  view.putInt("BuildParam2", this.buildParam2);
+                  view.putString("BuildFacing", this.buildFacing.name());
+                  view.putString("HelperSkinId", this.getSkinId());
+                  view.putBoolean("HelperSlimSkin", this.isSlimSkin());
+
+                  StringBuilder filterBuilder = new StringBuilder();
+                  for (Identifier id : this.mineFilter) {
+                      if (!filterBuilder.isEmpty()) {
+                          filterBuilder.append(',');
+                      }
+                      filterBuilder.append(id.toString());
+                  }
+                  view.putString("MineFilter", filterBuilder.toString());
+              }
+
+              @Override
+              protected void readCustomData(ReadView view) {
+                  super.readCustomData(view);
+                  this.storage.clear();
+                  Inventories.readData(view, this.storage.getHeldStacks());
+
+                  this.task = HelperTask.fromString(view.getString("HelperTask", "IDLE"));
+                  this.hasHomePos = view.getBoolean("HasHomePos", false);
+                  this.homePos = new BlockPos(
+                          view.getInt("HomeX", 0),
+                          view.getInt("HomeY", 0),
+                          view.getInt("HomeZ", 0)
+                  );
+                  this.mineRadius = view.getInt("MineRadius", 4);
+                  this.autoTeleport = view.getBoolean("AutoTeleport", true);
+
+                  String skinId = view.getString("HelperSkinId", "");
+                  boolean slimSkin = view.getBoolean("HelperSlimSkin", false);
+                  if (skinId.isEmpty() && this.getCustomName() != null) {
+                      HelperSkinRegistry.SkinEntry matched = HelperSkinRegistry.findByName(this.getCustomName().getString());
+                      if (matched != null) {
+                          this.setSkin(matched.id(), matched.slim());
+                      } else {
+                          this.setSkin(HelperSkinRegistry.DEFAULT_ID, false);
+                      }
+                  } else {
+                      this.setSkin(skinId, slimSkin);
+                  }
+
+                  String followStr = view.getString("FollowTarget", "");
+                  if (!followStr.isEmpty()) {
+                      try {
+                          this.followTargetUuid = UUID.fromString(followStr);
+                      } catch (IllegalArgumentException e) {
+                          this.followTargetUuid = null;
+                      }
+                  } else {
+                      this.followTargetUuid = null;
+                  }
+
+                  this.mineFilter.clear();
+                  String filterStr = view.getString("MineFilter", "");
+                  if (!filterStr.isEmpty()) {
+                      for (String part : filterStr.split(",")) {
+                          Identifier id = Identifier.tryParse(part.trim());
+                          if (id != null) {
+                              this.mineFilter.add(id);
+                          }
+                      }
+                  }
+
+                  this.buildShape = view.getString("BuildShape", "wall");
+                  this.buildParam1 = view.getInt("BuildParam1", 5);
+                  this.buildParam2 = view.getInt("BuildParam2", 3);
+                  try {
+                      this.buildFacing = Direction.valueOf(view.getString("BuildFacing", "NORTH"));
+                  } catch (IllegalArgumentException e) {
+                      this.buildFacing = Direction.NORTH;
+                  }
+                  if (this.task == HelperTask.BUILD) {
+                      this.rebuildBlueprint();
+                  }
+              }
+          }
+          EOF
+
+      - name: Block 26 - HelperCommands (1/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/command/HelperCommands.java
+          package com.helperbot.command;
+
+          import com.helperbot.HelperBotMod;
+          import com.helperbot.entity.HelperEntity;
+          import com.helperbot.entity.HelperTask;
+          import com.helperbot.network.HelperNetworking;
+          import com.helperbot.skin.HelperSkinRegistry;
+          import com.mojang.brigadier.CommandDispatcher;
+          import com.mojang.brigadier.arguments.IntegerArgumentType;
+          import com.mojang.brigadier.arguments.StringArgumentType;
+          import com.mojang.brigadier.context.CommandContext;
+          import com.mojang.brigadier.suggestion.Suggestions;
+          import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+          import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+          import net.minecraft.block.Block;
+          import net.minecraft.command.CommandRegistryAccess;
+          import net.minecraft.command.argument.BlockStateArgumentType;
+          import net.minecraft.entity.SpawnReason;
+          import net.minecraft.item.BlockItem;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.registry.Registries;
+          import net.minecraft.server.command.CommandManager;
+          import net.minecraft.server.command.ServerCommandSource;
+          import net.minecraft.server.network.ServerPlayerEntity;
+          import net.minecraft.server.world.ServerWorld;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.Identifier;
+          import net.minecraft.util.math.BlockPos;
+          import net.minecraft.util.math.Direction;
+          import org.jetbrains.annotations.Nullable;
+
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Set;
+          import java.util.concurrent.CompletableFuture;
+          import java.util.function.Consumer;
+
+          public final class HelperCommands {
+              private HelperCommands() {
+              }
+
+              public static void register(
+                      CommandDispatcher<ServerCommandSource> dispatcher,
+                      CommandRegistryAccess registryAccess,
+                      CommandManager.RegistrationEnvironment environment
+              ) {
+                  dispatcher.register(CommandManager.literal("helper")
+                          .then(CommandManager.literal("menu")
+                                  .executes(ctx -> openSpawnMenu(ctx.getSource())))
+                          .then(CommandManager.literal("gui")
+                                  .executes(ctx -> openSpawnMenu(ctx.getSource())))
+                          .then(CommandManager.literal("skins")
+                                  .executes(ctx -> listSkins(ctx.getSource())))
+                          .then(CommandManager.literal("spawn")
+                                  .executes(ctx -> openSpawnMenu(ctx.getSource()))
+                                  .then(CommandManager.argument("name", StringArgumentType.greedyString())
+                                          .suggests(HelperCommands::suggestRawSkinNames)
+                                          .executes(ctx -> spawnHelperCommand(ctx.getSource(), StringArgumentType.getString(ctx, "name")))))
+                          .then(CommandManager.literal("skin")
+                                  .then(CommandManager.argument("name", StringArgumentType.string())
+                                          .suggests(HelperCommands::suggestHelperNames)
+                                          .then(CommandManager.argument("skin", StringArgumentType.greedyString())
+                                                  .suggests(HelperCommands::suggestRawSkinChoices)
+                                                  .executes(ctx -> setHelperSkin(
+                                                          ctx.getSource(),
+                                                          unquote(StringArgumentType.getString(ctx, "name")),
+                                                          unquote(StringArgumentType.getString(ctx, "skin"))
+                                                  )))))
+                          .then(CommandManager.literal("inv")
+                                  .then(CommandManager.argument("name", StringArgumentType.string())
+                                          .suggests(HelperCommands::suggestHelperNames)
+                                          .executes(ctx -> openHelperInv(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name"))))))
+                          .then(CommandManager.literal("list")
+                                  .executes(ctx -> listHelpers(ctx.getSource())))
+          EOF
+
+      - name: Block 27 - HelperCommands (2/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/command/HelperCommands.java
+                          .then(CommandManager.literal("tp")
+                                  .then(CommandManager.argument("name", StringArgumentType.string())
+                                          .suggests(HelperCommands::suggestHelperNames)
+                                          .executes(ctx -> teleportHelper(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name"))))))
+                          .then(CommandManager.literal("remove")
+                                  .then(CommandManager.argument("name", StringArgumentType.string())
+                                          .suggests(HelperCommands::suggestHelperNames)
+                                          .executes(ctx -> removeHelper(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name"))))))
+                          .then(CommandManager.literal("autotp")
+                                  .then(CommandManager.argument("name", StringArgumentType.string())
+                                          .suggests(HelperCommands::suggestHelperNames)
+                                          .then(CommandManager.literal("on")
+                                                  .executes(ctx -> setAutoTeleport(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), true)))
+                                          .then(CommandManager.literal("off")
+                                                  .executes(ctx -> setAutoTeleport(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), false)))))
+                          .then(CommandManager.literal("mineblock")
+                                  .then(CommandManager.argument("name", StringArgumentType.string())
+                                          .suggests(HelperCommands::suggestHelperNames)
+                                          .then(CommandManager.literal("add")
+                                                  .then(CommandManager.argument("block", BlockStateArgumentType.blockState(registryAccess))
+                                                          .executes(ctx -> addMineBlock(
+                                                                  ctx.getSource(),
+                                                                  unquote(StringArgumentType.getString(ctx, "name")),
+                                                                  BlockStateArgumentType.getBlockState(ctx, "block").getBlockState().getBlock()
+                                                          ))))
+                                          .then(CommandManager.literal("addhand")
+                                                  .executes(ctx -> addMineBlockFromHand(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))
+                                          .then(CommandManager.literal("remove")
+                                                  .then(CommandManager.argument("block", BlockStateArgumentType.blockState(registryAccess))
+                                                          .executes(ctx -> removeMineBlock(
+                                                                  ctx.getSource(),
+                                                                  unquote(StringArgumentType.getString(ctx, "name")),
+                                                                  BlockStateArgumentType.getBlockState(ctx, "block").getBlockState().getBlock()
+                                                          ))))
+                                          .then(CommandManager.literal("clear")
+                                                  .executes(ctx -> clearMineBlocks(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))
+                                          .then(CommandManager.literal("list")
+                                                  .executes(ctx -> listMineBlocks(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))))
+          EOF
+
+      - name: Block 28 - HelperCommands (3/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/command/HelperCommands.java
+                          .then(CommandManager.literal("task")
+                                  .then(CommandManager.argument("name", StringArgumentType.string())
+                                          .suggests(HelperCommands::suggestHelperNames)
+                                          .then(CommandManager.literal("idle")
+                                                  .executes(ctx -> setSimpleTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), HelperTask.IDLE)))
+                                          .then(CommandManager.literal("follow")
+                                                  .executes(ctx -> setFollowTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))
+                                          .then(CommandManager.literal("chunkload")
+                                                  .executes(ctx -> setSimpleTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), HelperTask.CHUNKLOAD)))
+                                          .then(CommandManager.literal("fight")
+                                                  .executes(ctx -> setSimpleTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), HelperTask.FIGHT)))
+                                          .then(CommandManager.literal("mine")
+                                                  .executes(ctx -> setMineTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), 6))
+                                                  .then(CommandManager.argument("radius", IntegerArgumentType.integer(1, 16))
+                                                          .executes(ctx -> setMineTask(
+                                                                  ctx.getSource(),
+                                                                  unquote(StringArgumentType.getString(ctx, "name")),
+                                                                  IntegerArgumentType.getInteger(ctx, "radius")
+                                                          ))))
+                                          .then(CommandManager.literal("build")
+                                                  .then(CommandManager.literal("wall")
+                                                          .executes(ctx -> setBuildTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), "wall", 5, 3))
+                                                          .then(CommandManager.argument("length", IntegerArgumentType.integer(1, 20))
+                                                                  .then(CommandManager.argument("height", IntegerArgumentType.integer(1, 15))
+                                                                          .executes(ctx -> setBuildTask(
+                                                                                  ctx.getSource(),
+                                                                                  unquote(StringArgumentType.getString(ctx, "name")),
+                                                                                  "wall",
+                                                                                  IntegerArgumentType.getInteger(ctx, "length"),
+                                                                                  IntegerArgumentType.getInteger(ctx, "height")
+                                                                          )))))
+                                                  .then(CommandManager.literal("floor")
+                                                          .executes(ctx -> setBuildTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), "floor", 5, 5))
+                                                          .then(CommandManager.argument("width", IntegerArgumentType.integer(1, 20))
+                                                                  .then(CommandManager.argument("length", IntegerArgumentType.integer(1, 20))
+                                                                          .executes(ctx -> setBuildTask(
+                                                                                  ctx.getSource(),
+                                                                                  unquote(StringArgumentType.getString(ctx, "name")),
+                                                                                  "floor",
+                                                                                  IntegerArgumentType.getInteger(ctx, "width"),
+                                                                                  IntegerArgumentType.getInteger(ctx, "length")
+                                                                          )))))
+                                                  .then(CommandManager.literal("box")
+                                                          .executes(ctx -> setBuildTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), "box", 5, 5))
+                                                          .then(CommandManager.argument("size", IntegerArgumentType.integer(3, 15))
+                                                                  .executes(ctx -> {
+                                                                      int size = IntegerArgumentType.getInteger(ctx, "size");
+                                                                      return setBuildTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), "box", size, size);
+                                                                  })))))));
+              }
+          EOF
+
+      - name: Block 29 - HelperCommands (4/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/command/HelperCommands.java
+
+              private static int openSpawnMenu(ServerCommandSource source) {
+                  ServerPlayerEntity player = source.getPlayer();
+                  if (player == null) {
+                      source.sendError(Text.literal("Эту команду может вызывать только игрок."));
+                      return 0;
+                  }
+                  if (!ServerPlayNetworking.canSend(player, HelperNetworking.OpenSpawnMenuS2CPayload.ID)) {
+                      source.sendError(Text.literal("Клиент не поддерживает меню выбора скина. Используйте /helper spawn <имя>"));
+                      return 0;
+                  }
+                  ServerPlayNetworking.send(player, new HelperNetworking.OpenSpawnMenuS2CPayload());
+                  return 1;
+              }
+
+              private static int listSkins(ServerCommandSource source) {
+                  List<HelperSkinRegistry.SkinEntry> skins = HelperSkinRegistry.getAll();
+                  if (skins.isEmpty()) {
+                      source.sendFeedback(() -> Text.literal("§7Дополнительные скины не найдены. Добавьте PNG в папку skins/ перед сборкой мода (сейчас доступен только Стив)."), false);
+                      return 1;
+                  }
+                  source.sendFeedback(() -> Text.literal("§b--- Доступные скины (" + skins.size() + ") ---"), false);
+                  for (HelperSkinRegistry.SkinEntry s : skins) {
+                      String model = s.slim() ? "slim" : "wide";
+                      source.sendFeedback(() -> Text.literal("§e" + s.name() + " §7(" + model + ")"), false);
+                  }
+                  source.sendFeedback(() -> Text.literal("§7Подсказка: нажмите §fH§7 или введите §f/helper spawn§7 для меню выбора скина."), false);
+                  return 1;
+              }
+
+              private static int spawnHelperCommand(ServerCommandSource source, String rawName) {
+                  ServerPlayerEntity player = source.getPlayer();
+                  if (player == null) {
+                      source.sendError(Text.literal("Эту команду может вызывать только игрок."));
+                      return 0;
+                  }
+                  String cleanName = unquote(rawName);
+                  return spawnHelperInternal(
+                          source.getWorld(),
+                          player,
+                          cleanName,
+                          null,
+                          null,
+                          msg -> source.sendFeedback(() -> msg, false),
+                          source::sendError
+                  );
+              }
+
+              public static void spawnHelperFromPacket(ServerWorld world, ServerPlayerEntity player, String rawName, String skinId, boolean slim) {
+                  String cleanName = unquote(rawName);
+                  if (cleanName.isEmpty()) {
+                      HelperSkinRegistry.SkinEntry chosen = HelperSkinRegistry.resolveForSpawn("", skinId, slim);
+                      cleanName = HelperSkinRegistry.DEFAULT_ID.equals(chosen.id()) ? "Бот" : chosen.name();
+                  }
+                  spawnHelperInternal(
+                          world,
+                          player,
+                          cleanName,
+                          skinId,
+                          slim,
+                          msg -> player.sendMessage(msg, false),
+                          err -> player.sendMessage(Text.literal("§c").append(err), false)
+                  );
+              }
+          EOF
+
+      - name: Block 30 - HelperCommands (5/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/command/HelperCommands.java
+
+              private static int spawnHelperInternal(
+                      ServerWorld world,
+                      ServerPlayerEntity player,
+                      String name,
+                      @Nullable String explicitSkinId,
+                      @Nullable Boolean explicitSlim,
+                      Consumer<Text> onSuccess,
+                      Consumer<Text> onError
+              ) {
+                  if (name.isEmpty()) {
+                      onError.accept(Text.literal("Имя помощника не может быть пустым."));
+                      return 0;
+                  }
+                  if (name.length() > 32) {
+                      onError.accept(Text.literal("Имя помощника слишком длинное (макс. 32 символа)."));
+                      return 0;
+                  }
+                  if (findHelperByName(world, name) != null) {
+                      onError.accept(Text.literal("Помощник с именем '" + name + "' уже существует!"));
+                      return 0;
+                  }
+
+                  HelperEntity helper = HelperBotMod.HELPER_ENTITY_TYPE.create(world, SpawnReason.COMMAND);
+                  if (helper == null) {
+                      onError.accept(Text.literal("Не удалось создать помощника."));
+                      return 0;
+                  }
+
+                  HelperSkinRegistry.SkinEntry skin = HelperSkinRegistry.resolveForSpawn(name, explicitSkinId, explicitSlim);
+                  helper.refreshPositionAndAngles(player.getX(), player.getY(), player.getZ(), player.getYaw(), 0.0f);
+                  helper.setCustomName(Text.literal(name));
+                  helper.setCustomNameVisible(true);
+                  helper.setSkin(skin.id(), skin.slim());
+                  helper.setHomePos(player.getBlockPos());
+                  helper.setFollowTarget(player.getUuid());
+                  world.spawnEntity(helper);
+
+                  String modelLabel = skin.slim() ? "slim" : "wide";
+                  onSuccess.accept(Text.literal(
+                          "§aПомощник '§e" + name + "§a' создан! Скин: §b" + skin.name() + " §7(" + modelLabel + ")§a. ПКМ — открыть 100-слотовый инвентарь."
+                  ));
+                  return 1;
+              }
+
+              private static int setHelperSkin(ServerCommandSource source, String name, String skinQuery) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  HelperSkinRegistry.SkinEntry resolved = HelperSkinRegistry.resolveForSpawn(helper.getHelperLabel(), skinQuery, null);
+                  helper.setSkin(resolved.id(), resolved.slim());
+                  String modelLabel = resolved.slim() ? "slim" : "wide";
+                  source.sendFeedback(() -> Text.literal("§a[" + helper.getHelperLabel() + "] §fНовый скин: §b" + resolved.name() + " §7(" + modelLabel + ")"), false);
+                  return 1;
+              }
+
+              private static int openHelperInv(ServerCommandSource source, String name) {
+                  ServerPlayerEntity player = source.getPlayer();
+                  if (player == null) {
+                      source.sendError(Text.literal("Эту команду может вызывать только игрок."));
+                      return 0;
+                  }
+
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  if (player.squaredDistanceTo(helper) > 144.0) {
+                      source.sendError(Text.literal("Подойдите ближе к помощнику (в пределах 12 блоков) или телепортируйте его через /helper tp " + quoteIfNeeded(name)));
+                      return 0;
+                  }
+
+                  helper.openInventoryScreen(player);
+                  return 1;
+              }
+          EOF
+
+      - name: Block 31 - HelperCommands (6/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/command/HelperCommands.java
+
+              private static int listHelpers(ServerCommandSource source) {
+                  ServerWorld world = source.getWorld();
+                  List<? extends HelperEntity> helpers = world.getEntitiesByType(HelperBotMod.HELPER_ENTITY_TYPE, e -> true);
+
+                  if (helpers.isEmpty()) {
+                      source.sendFeedback(() -> Text.literal("§7В этом измерении нет активных помощников."), false);
+                      return 1;
+                  }
+
+                  source.sendFeedback(() -> Text.literal("§b--- Список помощников (" + helpers.size() + ") ---"), false);
+                  for (HelperEntity h : helpers) {
+                      BlockPos p = h.getBlockPos();
+                      HelperSkinRegistry.SkinEntry skin = HelperSkinRegistry.getById(h.getSkinId());
+                      String skinName = skin != null ? skin.name() : "Стив";
+                      source.sendFeedback(() -> Text.literal(
+                              "§e" + h.getHelperLabel() + " §7| §b" + skinName + " §7| §f" + h.getTask().getDisplayName()
+                                      + " §7| §a[" + p.getX() + ", " + p.getY() + ", " + p.getZ() + "]"
+                      ), false);
+                  }
+                  return 1;
+              }
+
+              private static int teleportHelper(ServerCommandSource source, String name) {
+                  ServerPlayerEntity player = source.getPlayer();
+                  if (player == null) {
+                      source.sendError(Text.literal("Эту команду может вызывать только игрок."));
+                      return 0;
+                  }
+
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден в загруженных чанках."));
+                      return 0;
+                  }
+
+                  helper.requestTeleport(player.getX(), player.getY(), player.getZ());
+                  helper.setHomePos(player.getBlockPos());
+                  source.sendFeedback(() -> Text.literal("§aПомощник '§e" + name + "§a' телепортирован к вам."), false);
+                  return 1;
+              }
+
+              private static int removeHelper(ServerCommandSource source, String name) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  helper.discard();
+                  source.sendFeedback(() -> Text.literal("§cПомощник '§e" + name + "§c' удалён."), false);
+                  return 1;
+              }
+
+              private static int setAutoTeleport(ServerCommandSource source, String name, boolean enabled) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  helper.setAutoTeleport(enabled);
+                  source.sendFeedback(() -> Text.literal("§a[" + name + "] §fАвто-телепорт при следовании: " + (enabled ? "§aВКЛ" : "§cВЫКЛ")), false);
+                  return 1;
+              }
+          EOF
+
+      - name: Block 32 - HelperCommands (7/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/command/HelperCommands.java
+
+              private static int addMineBlock(ServerCommandSource source, String name, Block block) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  Identifier id = Registries.BLOCK.getId(block);
+                  helper.addMineBlock(block);
+                  source.sendFeedback(() -> Text.literal("§a[" + name + "] §fДобавлен блок для копки: §e" + id), false);
+                  return 1;
+              }
+
+              private static int addMineBlockFromHand(ServerCommandSource source, String name) {
+                  ServerPlayerEntity player = source.getPlayer();
+                  if (player == null) {
+                      source.sendError(Text.literal("Эту команду может вызывать только игрок."));
+                      return 0;
+                  }
+
+                  ItemStack hand = player.getMainHandStack();
+                  if (hand.isEmpty() || !(hand.getItem() instanceof BlockItem blockItem)) {
+                      source.sendError(Text.literal("Возьмите нужный блок в основную руку!"));
+                      return 0;
+                  }
+
+                  return addMineBlock(source, name, blockItem.getBlock());
+              }
+
+              private static int removeMineBlock(ServerCommandSource source, String name, Block block) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  Identifier id = Registries.BLOCK.getId(block);
+                  if (helper.removeMineBlock(block)) {
+                      source.sendFeedback(() -> Text.literal("§e[" + name + "] §fУбран блок из списка копки: §c" + id), false);
+                  } else {
+                      source.sendFeedback(() -> Text.literal("§7[" + name + "] Блока " + id + " не было в списке."), false);
+                  }
+                  return 1;
+              }
+
+              private static int clearMineBlocks(ServerCommandSource source, String name) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  helper.clearMineFilter();
+                  source.sendFeedback(() -> Text.literal("§a[" + name + "] §fФильтр копки очищен — теперь копает любые обычные блоки."), false);
+                  return 1;
+              }
+
+              private static int listMineBlocks(ServerCommandSource source, String name) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  Set<Identifier> filter = helper.getMineFilter();
+                  if (filter.isEmpty()) {
+                      source.sendFeedback(() -> Text.literal("§7[" + name + "] Фильтр копки пуст (копает все обычные блоки)."), false);
+                  } else {
+                      source.sendFeedback(() -> Text.literal("§b[" + name + "] Копает только блоки (" + filter.size() + "): §e" + filter), false);
+                  }
+                  return 1;
+              }
+          EOF
+
+      - name: Block 33 - HelperCommands (8/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/command/HelperCommands.java
+
+              private static int setFollowTask(ServerCommandSource source, String name) {
+                  ServerPlayerEntity player = source.getPlayer();
+                  if (player == null) {
+                      source.sendError(Text.literal("Эту команду может вызывать только игрок."));
+                      return 0;
+                  }
+
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  helper.setFollowTarget(player.getUuid());
+                  helper.assignTask(HelperTask.FOLLOW, helper.getBlockPos());
+                  String tpState = helper.isAutoTeleport() ? "§aВКЛ" : "§cВЫКЛ";
+                  source.sendFeedback(() -> Text.literal("§a[" + name + "] §fТеперь следует за вами! Авто-телепорт: " + tpState), false);
+                  return 1;
+              }
+
+              private static int setSimpleTask(ServerCommandSource source, String name, HelperTask task) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  helper.assignTask(task, helper.getBlockPos());
+                  source.sendFeedback(() -> Text.literal("§a[" + name + "] §fНазначено задание: §e" + task.getDisplayName()), false);
+                  return 1;
+              }
+
+              private static int setMineTask(ServerCommandSource source, String name, int radius) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  helper.setMineRadius(radius);
+                  helper.assignTask(HelperTask.MINE, helper.getBlockPos());
+                  String filterInfo = helper.getMineFilter().isEmpty()
+                          ? "все обычные блоки"
+                          : "только выбранные блоки (" + helper.getMineFilter().size() + " шт.)";
+                  source.sendFeedback(() -> Text.literal("§a[" + name + "] §fНачал копку (радиус " + radius + ", " + filterInfo + "). Добычу складывает в свой инвентарь."), false);
+                  return 1;
+              }
+
+              private static int setBuildTask(ServerCommandSource source, String name, String shape, int p1, int p2) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  ServerPlayerEntity player = source.getPlayer();
+                  Direction facing = player != null ? player.getHorizontalFacing() : helper.getHorizontalFacing();
+                  helper.setHomePos(helper.getBlockPos());
+                  helper.configureBuild(shape, p1, p2, facing);
+                  helper.assignTask(HelperTask.BUILD, helper.getBlockPos());
+
+                  source.sendFeedback(() -> Text.literal("§a[" + name + "] §fНачал строительство (" + shape + " " + p1 + "x" + p2 + "). Положите блоки ему в инвентарь (ПКМ)!"), false);
+                  return 1;
+              }
+          EOF
+
+      - name: Block 34 - HelperCommands (9/9)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/command/HelperCommands.java
+
+              private static CompletableFuture<Suggestions> suggestHelperNames(CommandContext<ServerCommandSource> ctx, SuggestionsBuilder builder) {
+                  String remaining = builder.getRemaining().toLowerCase(Locale.ROOT);
+                  List<? extends HelperEntity> helpers = ctx.getSource().getWorld().getEntitiesByType(HelperBotMod.HELPER_ENTITY_TYPE, e -> true);
+                  for (HelperEntity h : helpers) {
+                      if (h.getCustomName() != null) {
+                          String raw = h.getCustomName().getString();
+                          String quoted = quoteIfNeeded(raw);
+                          if (raw.toLowerCase(Locale.ROOT).startsWith(remaining) || quoted.toLowerCase(Locale.ROOT).startsWith(remaining)) {
+                              builder.suggest(quoted);
+                          }
+                      }
+                  }
+                  return builder.buildFuture();
+              }
+
+              private static CompletableFuture<Suggestions> suggestRawSkinNames(CommandContext<ServerCommandSource> ctx, SuggestionsBuilder builder) {
+                  String remaining = builder.getRemaining().toLowerCase(Locale.ROOT);
+                  for (HelperSkinRegistry.SkinEntry s : HelperSkinRegistry.getAll()) {
+                      if (s.name().toLowerCase(Locale.ROOT).startsWith(remaining)) {
+                          builder.suggest(s.name());
+                      }
+                  }
+                  return builder.buildFuture();
+              }
+
+              private static CompletableFuture<Suggestions> suggestRawSkinChoices(CommandContext<ServerCommandSource> ctx, SuggestionsBuilder builder) {
+                  String remaining = builder.getRemaining().toLowerCase(Locale.ROOT);
+                  if ("auto".startsWith(remaining)) {
+                      builder.suggest("auto");
+                  }
+                  if ("default".startsWith(remaining)) {
+                      builder.suggest("default");
+                  }
+                  for (HelperSkinRegistry.SkinEntry s : HelperSkinRegistry.getAll()) {
+                      if (s.name().toLowerCase(Locale.ROOT).startsWith(remaining)) {
+                          builder.suggest(s.name());
+                      }
+                  }
+                  return builder.buildFuture();
+              }
+
+              private static String unquote(String input) {
+                  if (input == null) {
+                      return "";
+                  }
+                  String s = input.trim();
+                  if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+                      s = s.substring(1, s.length() - 1).trim();
+                  }
+                  return s;
+              }
+
+              private static String quoteIfNeeded(String value) {
+                  boolean needsQuotes = value.isEmpty();
+                  for (int i = 0; i < value.length(); i++) {
+                      char c = value.charAt(i);
+                      boolean allowed = (c >= '0' && c <= '9')
+                              || (c >= 'A' && c <= 'Z')
+                              || (c >= 'a' && c <= 'z')
+                              || c == '_' || c == '-' || c == '.' || c == '+';
+                      if (!allowed) {
+                          needsQuotes = true;
+                          break;
+                      }
+                  }
+                  if (!needsQuotes) {
+                      return value;
+                  }
+                  return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+              }
+
+              private static HelperEntity findHelperByName(ServerWorld world, String name) {
+                  String target = HelperSkinRegistry.normalizeExact(name);
+                  List<? extends HelperEntity> helpers = world.getEntitiesByType(HelperBotMod.HELPER_ENTITY_TYPE, e -> true);
+                  for (HelperEntity h : helpers) {
+                      if (h.getCustomName() != null && HelperSkinRegistry.normalizeExact(h.getCustomName().getString()).equals(target)) {
+                          return h;
+                      }
+                  }
+                  return null;
+              }
+          }
+          EOF
+
+      - name: Block 35 - HelperEntityRenderer (1/2)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/client/HelperEntityRenderer.java
+          package com.helperbot.client;
+
+          import com.helperbot.entity.HelperEntity;
+          import com.helperbot.skin.HelperSkinRegistry;
+          import net.minecraft.client.render.command.OrderedRenderCommandQueue;
+          import net.minecraft.client.render.entity.BipedEntityRenderer;
+          import net.minecraft.client.render.entity.EntityRendererFactory;
+          import net.minecraft.client.render.entity.feature.ArmorFeatureRenderer;
+          import net.minecraft.client.render.entity.model.BipedEntityModel;
+          import net.minecraft.client.render.entity.model.EntityModelLayers;
+          import net.minecraft.client.render.entity.model.EquipmentModelData;
+          import net.minecraft.client.render.entity.model.PlayerEntityModel;
+          import net.minecraft.client.render.entity.state.PlayerEntityRenderState;
+          import net.minecraft.client.render.state.CameraRenderState;
+          import net.minecraft.client.util.math.MatrixStack;
+          import net.minecraft.util.Identifier;
+
+          import java.util.Map;
+          import java.util.concurrent.ConcurrentHashMap;
+
+          public class HelperEntityRenderer extends BipedEntityRenderer<HelperEntity, PlayerEntityRenderState, PlayerEntityModel> {
+              private static final Identifier DEFAULT_TEXTURE = Identifier.ofVanilla("textures/entity/player/wide/steve.png");
+
+              private final PlayerEntityModel wideModel;
+              private final PlayerEntityModel slimModel;
+              private final Map<Integer, ResolvedSkin> skinCache = new ConcurrentHashMap<>();
+
+              public HelperEntityRenderer(EntityRendererFactory.Context context) {
+                  this(context, new PlayerEntityModel(context.getPart(EntityModelLayers.PLAYER), false));
+              }
+
+              private HelperEntityRenderer(EntityRendererFactory.Context context, PlayerEntityModel wideModel) {
+                  super(context, wideModel, 0.5f);
+                  this.wideModel = wideModel;
+                  this.slimModel = new PlayerEntityModel(context.getPart(EntityModelLayers.PLAYER_SLIM), true);
+                  EquipmentModelData<BipedEntityModel<PlayerEntityRenderState>> armorModels =
+                          EntityModelLayers.ZOMBIE_EQUIPMENT.map(layer -> new BipedEntityModel<PlayerEntityRenderState>(context.getPart(layer)));
+                  this.addFeature(new ArmorFeatureRenderer<>(this, armorModels, context.getEquipmentRenderer()));
+              }
+          EOF
+
+      - name: Block 36 - HelperEntityRenderer (2/2)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/client/HelperEntityRenderer.java
+
+              @Override
+              public PlayerEntityRenderState createRenderState() {
+                  return new PlayerEntityRenderState();
+              }
+
+              @Override
+              public void updateRenderState(HelperEntity entity, PlayerEntityRenderState state, float tickProgress) {
+                  super.updateRenderState(entity, state, tickProgress);
+                  state.id = entity.getId();
+                  state.hatVisible = true;
+                  state.jacketVisible = true;
+                  state.leftSleeveVisible = true;
+                  state.rightSleeveVisible = true;
+                  state.leftPantsLegVisible = true;
+                  state.rightPantsLegVisible = true;
+
+                  HelperSkinRegistry.SkinEntry entry = HelperSkinRegistry.getById(entity.getSkinId());
+                  Identifier texture = entry != null ? entry.texture() : DEFAULT_TEXTURE;
+                  boolean slim = entity.isSlimSkin();
+                  if (this.skinCache.size() > 512) {
+                      this.skinCache.clear();
+                  }
+                  this.skinCache.put(state.id, new ResolvedSkin(texture, slim));
+              }
+
+              @Override
+              public void render(PlayerEntityRenderState state, MatrixStack matrices, OrderedRenderCommandQueue queue, CameraRenderState cameraRenderState) {
+                  ResolvedSkin skin = this.skinCache.get(state.id);
+                  this.model = (skin != null && skin.slim()) ? this.slimModel : this.wideModel;
+                  super.render(state, matrices, queue, cameraRenderState);
+              }
+
+              @Override
+              public Identifier getTexture(PlayerEntityRenderState state) {
+                  ResolvedSkin skin = this.skinCache.get(state.id);
+                  return skin != null ? skin.texture() : DEFAULT_TEXTURE;
+              }
+
+              private record ResolvedSkin(Identifier texture, boolean slim) {
+              }
+          }
+          EOF
+
+      - name: Block 37 - HelperBotClient.java
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/client/HelperBotClient.java
+          package com.helperbot.client;
+
+          import com.helperbot.HelperBotMod;
+          import com.helperbot.network.HelperNetworking;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+          import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
+          import net.minecraft.client.gui.screen.ingame.HandledScreens;
+          import net.minecraft.client.option.KeyBinding;
+          import net.minecraft.client.util.InputUtil;
+          import net.minecraft.util.Identifier;
+          import org.lwjgl.glfw.GLFW;
+
+          public class HelperBotClient implements ClientModInitializer {
+              private static final KeyBinding.Category HELPER_CATEGORY =
+                      KeyBinding.Category.create(Identifier.of(HelperBotMod.MOD_ID, "main"));
+
+              private static KeyBinding openSpawnMenuKey;
+
+              @Override
+              @SuppressWarnings("deprecation")
+              public void onInitializeClient() {
+                  EntityRendererRegistry.register(HelperBotMod.HELPER_ENTITY_TYPE, HelperEntityRenderer::new);
+                  HandledScreens.register(HelperBotMod.HELPER_SCREEN_HANDLER, HelperScreen::new);
+
+                  openSpawnMenuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                          "key.helperbot.spawn_menu",
+                          InputUtil.Type.KEYSYM,
+                          GLFW.GLFW_KEY_H,
+                          HELPER_CATEGORY
+                  ));
+
+                  ClientTickEvents.END_CLIENT_TICK.register(client -> {
+                      while (openSpawnMenuKey.wasPressed()) {
+                          if (client.player != null && client.currentScreen == null) {
+                              client.setScreen(new HelperSpawnScreen());
+                          }
+                      }
+                  });
+
+                  ClientPlayNetworking.registerGlobalReceiver(
+                          HelperNetworking.OpenSpawnMenuS2CPayload.ID,
+                          (payload, context) -> context.client().execute(() -> {
+                              if (context.client().player != null) {
+                                  context.client().setScreen(new HelperSpawnScreen());
+                              }
+                          })
+                  );
+              }
+          }
+          EOF
+
+      - name: Block 38 - HelperSpawnScreen (1/6)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/client/HelperSpawnScreen.java
+          package com.helperbot.client;
+
+          import com.helperbot.network.HelperNetworking;
+          import com.helperbot.skin.HelperSkinRegistry;
+          import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+          import net.minecraft.client.gl.RenderPipelines;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.client.gui.tooltip.Tooltip;
+          import net.minecraft.client.gui.widget.ButtonWidget;
+          import net.minecraft.client.gui.widget.TextFieldWidget;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.Identifier;
+
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class HelperSpawnScreen extends Screen {
+              private static final int GUI_WIDTH = 340;
+              private static final int GUI_HEIGHT = 224;
+              private static final int CARDS_COLS = 4;
+              private static final int CARDS_ROWS = 3;
+              private static final int CARDS_PER_PAGE = CARDS_COLS * CARDS_ROWS;
+              private static final int CARD_SIZE = 44;
+              private static final int CARD_GAP = 6;
+
+              private final List<HelperSkinRegistry.SkinEntry> allChoices = new ArrayList<>();
+              private final ButtonWidget[] cardButtons = new ButtonWidget[CARDS_PER_PAGE];
+
+              private int guiX;
+              private int guiY;
+              private int page = 0;
+
+              private String savedName = "";
+              private boolean manualSkinChoice = false;
+              private String selectedSkinId = HelperSkinRegistry.DEFAULT_ID;
+              private boolean selectedSlim = false;
+              private boolean updatingNameProgrammatically = false;
+
+              private TextFieldWidget nameField;
+              private ButtonWidget autoButton;
+              private ButtonWidget slimButton;
+              private ButtonWidget spawnButton;
+              private ButtonWidget prevButton;
+              private ButtonWidget nextButton;
+
+              public HelperSpawnScreen() {
+                  super(Text.literal("Призыв помощника — выбор скина"));
+                  this.allChoices.addAll(HelperSkinRegistry.getAll());
+                  this.allChoices.add(HelperSkinRegistry.DEFAULT_ENTRY);
+                  if (!this.allChoices.isEmpty()) {
+                      HelperSkinRegistry.SkinEntry first = this.allChoices.get(0);
+                      this.selectedSkinId = first.id();
+                      this.selectedSlim = first.slim();
+                  }
+              }
+
+              @Override
+              public boolean shouldPause() {
+                  return false;
+              }
+          EOF
+
+      - name: Block 39 - HelperSpawnScreen (2/6)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/client/HelperSpawnScreen.java
+
+              @Override
+              protected void init() {
+                  this.guiX = (this.width - GUI_WIDTH) / 2;
+                  this.guiY = (this.height - GUI_HEIGHT) / 2;
+
+                  this.addDrawableChild(ButtonWidget.builder(Text.literal("X"), b -> this.close())
+                          .dimensions(this.guiX + GUI_WIDTH - 22, this.guiY + 6, 16, 16)
+                          .build());
+
+                  this.nameField = new TextFieldWidget(
+                          this.textRenderer,
+                          this.guiX + 10,
+                          this.guiY + 150,
+                          112,
+                          18,
+                          Text.literal("Имя помощника")
+                  );
+                  this.nameField.setMaxLength(32);
+                  this.nameField.setText(this.savedName);
+                  this.nameField.setChangedListener(this::onNameChanged);
+                  this.addDrawableChild(this.nameField);
+                  this.setInitialFocus(this.nameField);
+
+                  this.autoButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("Авто"), b -> {
+                      this.manualSkinChoice = false;
+                      applyAutoMatch(this.nameField != null ? this.nameField.getText() : this.savedName);
+                      refreshWidgets();
+                  }).dimensions(this.guiX + 10, this.guiY + 172, 38, 18)
+                          .tooltip(Tooltip.of(Text.literal("Подбирать скин автоматически по имени")))
+                          .build());
+
+                  this.slimButton = this.addDrawableChild(ButtonWidget.builder(getModelButtonText(), b -> {
+                      this.selectedSlim = !this.selectedSlim;
+                      this.manualSkinChoice = true;
+                      refreshWidgets();
+                  }).dimensions(this.guiX + 51, this.guiY + 172, 71, 18).build());
+
+                  this.spawnButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("Призвать"), b -> submitSpawn())
+                          .dimensions(this.guiX + 10, this.guiY + 195, 112, 20).build());
+
+                  int gridStartX = this.guiX + 134;
+                  int gridStartY = this.guiY + 34;
+                  for (int i = 0; i < CARDS_PER_PAGE; i++) {
+                      final int slot = i;
+                      int col = i % CARDS_COLS;
+                      int row = i / CARDS_COLS;
+                      int bx = gridStartX + col * (CARD_SIZE + CARD_GAP);
+                      int by = gridStartY + row * (CARD_SIZE + CARD_GAP);
+                      this.cardButtons[i] = this.addDrawableChild(ButtonWidget.builder(Text.empty(), b -> onCardClicked(slot))
+                              .dimensions(bx, by, CARD_SIZE, CARD_SIZE)
+                              .build());
+                  }
+
+                  int totalPages = getTotalPages();
+                  this.prevButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("< Назад"), b -> {
+                      if (this.page > 0) {
+                          this.page--;
+                          refreshWidgets();
+                      }
+                  }).dimensions(gridStartX, this.guiY + 195, 58, 20).build());
+
+                  this.nextButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("Далее >"), b -> {
+                      if (this.page < getTotalPages() - 1) {
+                          this.page++;
+                          refreshWidgets();
+                      }
+                  }).dimensions(gridStartX + 136, this.guiY + 195, 58, 20).build());
+
+                  if (this.page >= totalPages) {
+                      this.page = Math.max(0, totalPages - 1);
+                  }
+                  refreshWidgets();
+              }
+          EOF
+
+      - name: Block 40 - HelperSpawnScreen (3/6)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/client/HelperSpawnScreen.java
+
+              private void onNameChanged(String newName) {
+                  this.savedName = newName;
+                  if (this.updatingNameProgrammatically) {
+                      return;
+                  }
+                  HelperSkinRegistry.SkinEntry matched = HelperSkinRegistry.findByName(newName);
+                  if (matched != null) {
+                      this.selectedSkinId = matched.id();
+                      this.selectedSlim = matched.slim();
+                      this.manualSkinChoice = false;
+                      jumpToSkinPage(matched.id());
+                  } else if (!this.manualSkinChoice && !newName.isBlank()) {
+                      this.selectedSkinId = HelperSkinRegistry.DEFAULT_ID;
+                      this.selectedSlim = false;
+                  }
+                  refreshWidgets();
+              }
+
+              private void applyAutoMatch(String name) {
+                  HelperSkinRegistry.SkinEntry matched = HelperSkinRegistry.findByName(name);
+                  if (matched != null) {
+                      this.selectedSkinId = matched.id();
+                      this.selectedSlim = matched.slim();
+                      jumpToSkinPage(matched.id());
+                  } else {
+                      this.selectedSkinId = HelperSkinRegistry.DEFAULT_ID;
+                      this.selectedSlim = false;
+                      jumpToSkinPage(HelperSkinRegistry.DEFAULT_ID);
+                  }
+              }
+
+              private void onCardClicked(int slot) {
+                  int index = this.page * CARDS_PER_PAGE + slot;
+                  if (index < 0 || index >= this.allChoices.size()) {
+                      return;
+                  }
+                  HelperSkinRegistry.SkinEntry prevEntry = getSelectedEntry();
+                  HelperSkinRegistry.SkinEntry chosen = this.allChoices.get(index);
+                  this.selectedSkinId = chosen.id();
+                  this.selectedSlim = chosen.slim();
+                  this.manualSkinChoice = true;
+
+                  String currentName = this.nameField != null ? this.nameField.getText().trim() : this.savedName.trim();
+                  boolean nameWasBlank = currentName.isEmpty();
+                  boolean nameMatchedPrevSkin = prevEntry != null && !HelperSkinRegistry.DEFAULT_ID.equals(prevEntry.id())
+                          && HelperSkinRegistry.normalizeExact(currentName).equals(HelperSkinRegistry.normalizeExact(prevEntry.name()));
+                  if ((nameWasBlank || nameMatchedPrevSkin) && !HelperSkinRegistry.DEFAULT_ID.equals(chosen.id()) && this.nameField != null) {
+                      this.updatingNameProgrammatically = true;
+                      this.nameField.setText(chosen.name());
+                      this.savedName = chosen.name();
+                      this.updatingNameProgrammatically = false;
+                  }
+                  refreshWidgets();
+              }
+
+              private void submitSpawn() {
+                  String name = this.nameField != null ? this.nameField.getText().trim() : this.savedName.trim();
+                  HelperSkinRegistry.SkinEntry selected = getSelectedEntry();
+                  if (name.isEmpty()) {
+                      name = HelperSkinRegistry.DEFAULT_ID.equals(selected.id()) ? "Бот" : selected.name();
+                  }
+                  ClientPlayNetworking.send(new HelperNetworking.SpawnHelperC2SPayload(name, selected.id(), this.selectedSlim));
+                  this.close();
+              }
+          EOF
+
+      - name: Block 41 - HelperSpawnScreen (4/6)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/client/HelperSpawnScreen.java
+
+              private void jumpToSkinPage(String skinId) {
+                  for (int i = 0; i < this.allChoices.size(); i++) {
+                      if (this.allChoices.get(i).id().equalsIgnoreCase(skinId)) {
+                          this.page = i / CARDS_PER_PAGE;
+                          return;
+                      }
+                  }
+              }
+
+              private int getTotalPages() {
+                  return Math.max(1, (this.allChoices.size() + CARDS_PER_PAGE - 1) / CARDS_PER_PAGE);
+              }
+
+              private HelperSkinRegistry.SkinEntry getSelectedEntry() {
+                  for (HelperSkinRegistry.SkinEntry e : this.allChoices) {
+                      if (e.id().equalsIgnoreCase(this.selectedSkinId)) {
+                          return e;
+                      }
+                  }
+                  return HelperSkinRegistry.DEFAULT_ENTRY;
+              }
+
+              private Text getModelButtonText() {
+                  return Text.literal(this.selectedSlim ? "Slim (3px)" : "Wide (4px)");
+              }
+
+              private void refreshWidgets() {
+                  if (this.slimButton != null) {
+                      this.slimButton.setMessage(getModelButtonText());
+                  }
+                  if (this.prevButton != null) {
+                      this.prevButton.active = this.page > 0;
+                  }
+                  if (this.nextButton != null) {
+                      this.nextButton.active = this.page < getTotalPages() - 1;
+                  }
+                  for (int i = 0; i < CARDS_PER_PAGE; i++) {
+                      ButtonWidget btn = this.cardButtons[i];
+                      if (btn == null) {
+                          continue;
+                      }
+                      int idx = this.page * CARDS_PER_PAGE + i;
+                      if (idx < this.allChoices.size()) {
+                          HelperSkinRegistry.SkinEntry e = this.allChoices.get(idx);
+                          btn.visible = true;
+                          btn.active = true;
+                          String model = e.slim() ? "Slim" : "Wide";
+                          btn.setTooltip(Tooltip.of(Text.literal(e.name() + " (" + model + ")")));
+                      } else {
+                          btn.visible = false;
+                          btn.active = false;
+                      }
+                  }
+              }
+
+              @Override
+              public void renderBackground(DrawContext context, int mouseX, int mouseY, float deltaTicks) {
+                  super.renderBackground(context, mouseX, mouseY, deltaTicks);
+                  int gx = this.guiX;
+                  int gy = this.guiY;
+
+                  context.fill(gx - 1, gy - 1, gx + GUI_WIDTH + 1, gy + GUI_HEIGHT + 1, 0xFF000000);
+                  context.fill(gx, gy, gx + GUI_WIDTH, gy + GUI_HEIGHT, 0xFFC6C6C6);
+                  context.fill(gx, gy, gx + GUI_WIDTH - 1, gy + 2, 0xFFFFFFFF);
+                  context.fill(gx, gy, gx + 2, gy + GUI_HEIGHT - 1, 0xFFFFFFFF);
+                  context.fill(gx + 1, gy + GUI_HEIGHT - 2, gx + GUI_WIDTH, gy + GUI_HEIGHT, 0xFF555555);
+                  context.fill(gx + GUI_WIDTH - 2, gy + 1, gx + GUI_WIDTH, gy + GUI_HEIGHT, 0xFF555555);
+
+                  int px = gx + 10;
+                  int py = gy + 26;
+                  int pw = 112;
+                  int ph = 112;
+                  context.fill(px - 1, py - 1, px + pw + 1, py + ph + 1, 0xFF373737);
+                  context.fill(px, py, px + pw, py + ph, 0xFF202028);
+
+                  context.fill(gx + 127, gy + 26, gx + 128, gy + GUI_HEIGHT - 10, 0xFF8B8B8B);
+              }
+          EOF
+
+      - name: Block 42 - HelperSpawnScreen (5/6)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/client/HelperSpawnScreen.java
+
+              @Override
+              public void render(DrawContext context, int mouseX, int mouseY, float deltaTicks) {
+                  super.render(context, mouseX, mouseY, deltaTicks);
+
+                  context.drawText(this.textRenderer, this.title, this.guiX + 10, this.guiY + 10, 0xFF404040, false);
+                  context.drawText(this.textRenderer, "Имя:", this.guiX + 10, this.guiY + 140, 0xFF404040, false);
+
+                  HelperSkinRegistry.SkinEntry selected = getSelectedEntry();
+                  drawFullBodyPreview(context, selected.texture(), this.selectedSlim, this.guiX + 66, this.guiY + 32, 3);
+                  String previewName = trimToWidth(selected.name(), 106);
+                  int previewNameW = this.textRenderer.getWidth(previewName);
+                  context.drawText(this.textRenderer, previewName, this.guiX + 66 - previewNameW / 2, this.guiY + 126, 0xFFFFFFFF, true);
+
+                  String gridTitle = "Скины (" + HelperSkinRegistry.getAll().size() + " + Стив):";
+                  context.drawText(this.textRenderer, gridTitle, this.guiX + 134, this.guiY + 23, 0xFF404040, false);
+
+                  for (int i = 0; i < CARDS_PER_PAGE; i++) {
+                      int idx = this.page * CARDS_PER_PAGE + i;
+                      if (idx >= this.allChoices.size()) {
+                          break;
+                      }
+                      HelperSkinRegistry.SkinEntry entry = this.allChoices.get(idx);
+                      ButtonWidget btn = this.cardButtons[i];
+                      int bx = btn.getX();
+                      int by = btn.getY();
+                      boolean isSelected = entry.id().equalsIgnoreCase(this.selectedSkinId);
+                      boolean isHovered = btn.isHovered();
+
+                      int bg = isSelected ? 0xFF3E6345 : (isHovered ? 0xFF565666 : 0xFF3A3A44);
+                      int border = isSelected ? 0xFF55FF55 : (isHovered ? 0xFFFFFFFF : 0xFF1F1F24);
+                      context.fill(bx, by, bx + CARD_SIZE, by + CARD_SIZE, border);
+                      context.fill(bx + 1, by + 1, bx + CARD_SIZE - 1, by + CARD_SIZE - 1, bg);
+
+                      int faceX = bx + (CARD_SIZE - 24) / 2;
+                      int faceY = by + 4;
+                      drawFaceIcon(context, entry.texture(), faceX, faceY, 24);
+
+                      String label = trimToWidth(entry.name(), CARD_SIZE - 4);
+                      int lw = this.textRenderer.getWidth(label);
+                      context.drawText(this.textRenderer, label, bx + (CARD_SIZE - lw) / 2, by + 31, isSelected ? 0xFFFFFF88 : 0xFFFFFFFF, false);
+                  }
+
+                  String pageStr = (this.page + 1) + " / " + getTotalPages();
+                  int pageW = this.textRenderer.getWidth(pageStr);
+                  context.drawText(this.textRenderer, pageStr, this.guiX + 134 + 97 - pageW / 2, this.guiY + 201, 0xFF404040, false);
+
+                  if (HelperSkinRegistry.getAll().isEmpty()) {
+                      context.drawText(this.textRenderer, "Папка skins/ пуста", this.guiX + 134, this.guiY + 178, 0xFFAA2222, false);
+                  }
+              }
+          EOF
+
+      - name: Block 43 - HelperSpawnScreen (6/6)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/client/HelperSpawnScreen.java
+
+              private void drawFaceIcon(DrawContext context, Identifier texture, int x, int y, int size) {
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, x, y, 8.0f, 8.0f, size, size, 8, 8, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, x, y, 40.0f, 8.0f, size, size, 8, 8, 64, 64, 0xFFFFFFFF);
+              }
+
+              private void drawFullBodyPreview(DrawContext context, Identifier texture, boolean slim, int centerX, int topY, int s) {
+                  int armW = slim ? 3 : 4;
+                  int bodyW = 8 * s;
+                  int bodyH = 12 * s;
+                  int headSize = 8 * s;
+                  int legW = 4 * s;
+                  int legH = 12 * s;
+
+                  int headX = centerX - headSize / 2;
+                  int torsoX = centerX - bodyW / 2;
+                  int torsoY = topY + headSize;
+                  int rightArmX = torsoX - armW * s;
+                  int leftArmX = torsoX + bodyW;
+                  int legsY = torsoY + bodyH;
+
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, headX, topY, 8.0f, 8.0f, headSize, headSize, 8, 8, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, headX, topY, 40.0f, 8.0f, headSize, headSize, 8, 8, 64, 64, 0xFFFFFFFF);
+
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, torsoX, torsoY, 20.0f, 20.0f, bodyW, bodyH, 8, 12, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, torsoX, torsoY, 20.0f, 36.0f, bodyW, bodyH, 8, 12, 64, 64, 0xFFFFFFFF);
+
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, rightArmX, torsoY, 44.0f, 20.0f, armW * s, bodyH, armW, 12, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, rightArmX, torsoY, 44.0f, 36.0f, armW * s, bodyH, armW, 12, 64, 64, 0xFFFFFFFF);
+
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, leftArmX, torsoY, 36.0f, 52.0f, armW * s, bodyH, armW, 12, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, leftArmX, torsoY, 52.0f, 52.0f, armW * s, bodyH, armW, 12, 64, 64, 0xFFFFFFFF);
+
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, torsoX, legsY, 4.0f, 20.0f, legW, legH, 4, 12, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, torsoX, legsY, 4.0f, 36.0f, legW, legH, 4, 12, 64, 64, 0xFFFFFFFF);
+
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, torsoX + legW, legsY, 20.0f, 52.0f, legW, legH, 4, 12, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, torsoX + legW, legsY, 4.0f, 52.0f, legW, legH, 4, 12, 64, 64, 0xFFFFFFFF);
+              }
+
+              private String trimToWidth(String text, int maxWidth) {
+                  if (this.textRenderer.getWidth(text) <= maxWidth) {
+                      return text;
+                  }
+                  String s = text;
+                  while (s.length() > 1 && this.textRenderer.getWidth(s + "..") > maxWidth) {
+                      s = s.substring(0, s.length() - 1);
+                  }
+                  return s + "..";
+              }
+          }
+          EOF
+
+      - name: Block 44 - HelperScreen.java
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/client/HelperScreen.java
+          package com.helperbot.client;
+
+          import com.helperbot.screen.HelperScreenHandler;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.ingame.HandledScreen;
+          import net.minecraft.client.gui.widget.ButtonWidget;
+          import net.minecraft.entity.player.PlayerInventory;
+          import net.minecraft.screen.slot.Slot;
+          import net.minecraft.text.Text;
+
+          public class HelperScreen extends HandledScreen<HelperScreenHandler> {
+              private static final String[] EQUIP_HINTS = {"Ш", "Н", "П", "Б", "Р", "Л"};
+
+              private ButtonWidget prevPageButton;
+              private ButtonWidget nextPageButton;
+
+              public HelperScreen(HelperScreenHandler handler, PlayerInventory inventory, Text title) {
+                  super(handler, inventory, title);
+                  this.backgroundWidth = 230;
+                  this.backgroundHeight = 228;
+                  this.titleX = 8;
+                  this.titleY = 7;
+                  this.playerInventoryTitleX = 36;
+                  this.playerInventoryTitleY = 135;
+              }
+
+              @Override
+              protected void init() {
+                  super.init();
+                  this.prevPageButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("< Стр.1"), button -> {
+                      if (this.client != null && this.client.interactionManager != null) {
+                          this.client.interactionManager.clickButton(this.handler.syncId, 0);
+                      }
+                  }).dimensions(this.x + 132, this.y + 4, 44, 15).build());
+
+                  this.nextPageButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("Стр.2 >"), button -> {
+                      if (this.client != null && this.client.interactionManager != null) {
+                          this.client.interactionManager.clickButton(this.handler.syncId, 1);
+                      }
+                  }).dimensions(this.x + 178, this.y + 4, 44, 15).build());
+              }
+
+              @Override
+              protected void drawBackground(DrawContext context, float deltaTicks, int mouseX, int mouseY) {
+                  int gx = this.x;
+                  int gy = this.y;
+                  int gw = this.backgroundWidth;
+                  int gh = this.backgroundHeight;
+
+                  context.fill(gx - 1, gy - 1, gx + gw + 1, gy + gh + 1, 0xFF000000);
+                  context.fill(gx, gy, gx + gw, gy + gh, 0xFFC6C6C6);
+                  context.fill(gx, gy, gx + gw - 1, gy + 2, 0xFFFFFFFF);
+                  context.fill(gx, gy, gx + 2, gy + gh - 1, 0xFFFFFFFF);
+                  context.fill(gx + 1, gy + gh - 2, gx + gw, gy + gh, 0xFF555555);
+                  context.fill(gx + gw - 2, gy + 1, gx + gw, gy + gh, 0xFF555555);
+
+                  for (int i = 0; i < this.handler.slots.size(); i++) {
+                      Slot slot = this.handler.slots.get(i);
+                      int sx = gx + slot.x - 1;
+                      int sy = gy + slot.y - 1;
+                      context.fill(sx, sy, sx + 18, sy + 18, 0xFF373737);
+                      context.fill(sx + 1, sy + 1, sx + 18, sy + 18, 0xFFFFFFFF);
+                      context.fill(sx + 1, sy + 1, sx + 17, sy + 17, 0xFF8B8B8B);
+
+                      if (i < EQUIP_HINTS.length && !slot.hasStack()) {
+                          context.drawText(this.textRenderer, EQUIP_HINTS[i], sx + 6, sy + 5, 0xFF555555, false);
+                      }
+                  }
+              }
+
+              @Override
+              protected void drawForeground(DrawContext context, int mouseX, int mouseY) {
+                  context.drawText(this.textRenderer, this.title, this.titleX, this.titleY, 0xFF404040, false);
+
+                  int page = this.handler.getPage();
+                  int fromSlot = page * HelperScreenHandler.PAGE_SIZE + 1;
+                  int toSlot = fromSlot + HelperScreenHandler.PAGE_SIZE - 1;
+                  String pageText = "Слоты " + fromSlot + "-" + toSlot + " / 100 (Стр. " + (page + 1) + "/2)";
+                  context.drawText(this.textRenderer, pageText, 36, 119, 0xFF404040, false);
+
+                  context.drawText(this.textRenderer, this.playerInventoryTitle, this.playerInventoryTitleX, this.playerInventoryTitleY, 0xFF404040, false);
+              }
+
+              @Override
+              public void render(DrawContext context, int mouseX, int mouseY, float deltaTicks) {
+                  int page = this.handler.getPage();
+                  if (this.prevPageButton != null) {
+                      this.prevPageButton.active = page > 0;
+                  }
+                  if (this.nextPageButton != null) {
+                      this.nextPageButton.active = page < HelperScreenHandler.TOTAL_PAGES - 1;
+                  }
+
+                  super.render(context, mouseX, mouseY, deltaTicks);
+                  this.drawMouseoverTooltip(context, mouseX, mouseY);
+              }
+          }
+          EOF
+
+      - name: Block 45a - pack_skins.py (1/2)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > pack_skins.py
+          import json
+          import os
+          import shutil
+          import struct
+          import unicodedata
+          import zlib
+
+          SRC_DIR = "skins"
+          OUT_TEX_DIR = "src/main/resources/assets/helperbot/textures/entity/skins"
+          OUT_JSON = "src/main/resources/assets/helperbot/skins.json"
+
+          os.makedirs(OUT_TEX_DIR, exist_ok=True)
+          for fname in os.listdir(OUT_TEX_DIR):
+              if fname.lower().endswith(".png"):
+                  os.remove(os.path.join(OUT_TEX_DIR, fname))
+
+          def paeth(a, b, c):
+              p = a + b - c
+              pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+              if pa <= pb and pa <= pc:
+                  return a
+              if pb <= pc:
+                  return b
+              return c
+
+          def parse_png_info(path):
+              with open(path, "rb") as f:
+                  data = f.read()
+              if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
+                  return None
+
+              pos = 8
+              width = height = bit_depth = color_type = interlace = None
+              idat = []
+              while pos + 8 <= len(data):
+                  length, ctype = struct.unpack(">I4s", data[pos:pos + 8])
+                  chunk = data[pos + 8:pos + 8 + length]
+                  pos += 12 + length
+                  if ctype == b"IHDR":
+                      width, height, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", chunk)
+                  elif ctype == b"IDAT":
+                      idat.append(chunk)
+                  elif ctype == b"IEND":
+                      break
+
+              if width is None or height is None:
+                  return None
+          EOF
+
+      - name: Block 45b - pack_skins.py (2/2)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> pack_skins.py
+
+              slim = False
+              bpp_map = {0: 1, 2: 3, 4: 2, 6: 4}
+              if width == 64 and height == 64 and bit_depth == 8 and interlace == 0 and color_type in bpp_map:
+                  try:
+                      raw = zlib.decompress(b"".join(idat))
+                      bpp = bpp_map[color_type]
+                      stride = width * bpp
+                      if len(raw) >= height * (1 + stride):
+                          rows = []
+                          prev = bytearray(stride)
+                          offset = 0
+                          for _ in range(height):
+                              ftype = raw[offset]
+                              offset += 1
+                              scan = raw[offset:offset + stride]
+                              offset += stride
+                              cur = bytearray(stride)
+                              if ftype == 0:
+                                  cur[:] = scan
+                              elif ftype == 1:
+                                  for i in range(stride):
+                                      a = cur[i - bpp] if i >= bpp else 0
+                                      cur[i] = (scan[i] + a) & 0xFF
+                              elif ftype == 2:
+                                  for i in range(stride):
+                                      cur[i] = (scan[i] + prev[i]) & 0xFF
+                              elif ftype == 3:
+                                  for i in range(stride):
+                                      a = cur[i - bpp] if i >= bpp else 0
+                                      b = prev[i]
+                                      cur[i] = (scan[i] + ((a + b) >> 1)) & 0xFF
+                              elif ftype == 4:
+                                  for i in range(stride):
+                                      a = cur[i - bpp] if i >= bpp else 0
+                                      b = prev[i]
+                                      c = prev[i - bpp] if i >= bpp else 0
+                                      cur[i] = (scan[i] + paeth(a, b, c)) & 0xFF
+                              else:
+                                  raise ValueError(f"Unsupported PNG filter {ftype}")
+                              rows.append(cur)
+                              prev = cur
+
+                          def px(x, y):
+                              idx = x * bpp
+                              r = rows[y]
+                              if color_type == 6:
+                                  return r[idx], r[idx + 1], r[idx + 2], r[idx + 3]
+                              if color_type == 2:
+                                  return r[idx], r[idx + 1], r[idx + 2], 255
+                              if color_type == 4:
+                                  v = r[idx]
+                                  return v, v, v, r[idx + 1]
+                              v = r[idx]
+                              return v, v, v, 255
+
+                          dead_zone = [(x, y) for x in (54, 55) for y in range(20, 32)] + [
+                              (x, y) for x in range(50, 56) for y in range(16, 20)
+                          ]
+                          if color_type in (4, 6) and all(px(x, y)[3] == 0 for x, y in dead_zone):
+                              slim = True
+                          elif px(0, 0)[:3] == (0, 0, 0) and all(px(x, y)[:3] == (0, 0, 0) for x, y in dead_zone):
+                              slim = True
+                  except Exception as exc:
+                      print(f"::warning::Could not inspect pixels of {path}: {exc}")
+
+              return {"width": width, "height": height, "slim": slim}
+          EOF
+
+      - name: Block 45c - pack_skins.py (Run)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> pack_skins.py
+
+          entries = []
+          if os.path.isdir(SRC_DIR):
+              files = [f for f in os.listdir(SRC_DIR) if f.lower().endswith(".png")]
+              files.sort(key=lambda s: unicodedata.normalize("NFC", s).lower())
+              counter = 0
+              for fname in files:
+                  src_path = os.path.join(SRC_DIR, fname)
+                  if not os.path.isfile(src_path):
+                      continue
+                  info = parse_png_info(src_path)
+                  if info is None:
+                      print(f"::warning::Skipping non-PNG file: {src_path}")
+                      continue
+                  if info["width"] != 64 or info["height"] not in (64, 32):
+                      print(f"::warning::Skin '{fname}' is {info['width']}x{info['height']} (expected 64x64).")
+
+                  stem = unicodedata.normalize("NFC", os.path.splitext(fname)[0]).strip()
+                  slim = info["slim"]
+                  lower_stem = stem.lower()
+                  if lower_stem.endswith(".slim"):
+                      slim = True
+                      stem = stem[:-5].strip()
+                  elif lower_stem.endswith(".wide"):
+                      slim = False
+                      stem = stem[:-5].strip()
+
+                  if not stem:
+                      stem = f"Персонаж {counter + 1}"
+
+                  counter += 1
+                  skin_id = f"skin_{counter:02d}"
+                  out_fname = f"{skin_id}.png"
+                  shutil.copy2(src_path, os.path.join(OUT_TEX_DIR, out_fname))
+                  entries.append({
+                      "id": skin_id,
+                      "name": stem,
+                      "texture": f"helperbot:textures/entity/skins/{out_fname}",
+                      "slim": slim
+                  })
+                  print(f"Packed skin: {stem} -> {out_fname} ({'slim' if slim else 'wide'})")
+          else:
+              print("::warning::Directory 'skins/' not found. Add PNG files named after characters to skins/.")
+
+          with open(OUT_JSON, "w", encoding="utf-8") as f:
+              json.dump(entries, f, ensure_ascii=False, indent=2)
+          print(f"Total packed skins: {len(entries)}")
+          EOF
+
+          python3 pack_skins.py
+          rm -f pack_skins.py  
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+
+      - name: Build Mod JAR
+        run: gradle build
+
+      - name: Upload Mod Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: helperbot-2.1.0-1.21.10-fabric
+          path: |
+            build/libs/*.jar
+            !build/libs/*-sources.jar
+            !build/libs/*-dev.jar  
