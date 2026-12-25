@@ -133,7 +133,7 @@ jobs:
             "key.category.helperbot.main": "Helper Bot",
             "key.helperbot.spawn_menu": "Меню призыва помощника"
           }
-          EOF         
+          EOF
 
       - name: Block 03 - HelperBotMod.java
         shell: bash
@@ -151,6 +151,7 @@ jobs:
           import net.fabricmc.api.ModInitializer;
           import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
           import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+          import net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents;
           import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
           import net.minecraft.entity.EntityType;
           import net.minecraft.entity.SpawnGroup;
@@ -191,10 +192,15 @@ jobs:
                   HelperNetworking.registerServerReceivers();
                   FabricDefaultAttributeRegistry.register(HELPER_ENTITY_TYPE, HelperEntity.createHelperAttributes());
                   CommandRegistrationCallback.EVENT.register(HelperCommands::register);
+                  EntityTrackingEvents.START_TRACKING.register((entity, player) -> {
+                      if (entity instanceof HelperEntity helper) {
+                          HelperNetworking.syncSkinToPlayer(helper, player);
+                      }
+                  });
                   ServerLifecycleEvents.SERVER_STOPPING.register(server -> ChunkLoadManager.clearAll());
               }
           }
-          EOF
+          EOF        
 
       - name: Block 04 - HelperSkinRegistry (1/3)
         shell: bash
@@ -398,7 +404,9 @@ jobs:
 
           import com.helperbot.HelperBotMod;
           import com.helperbot.command.HelperCommands;
+          import com.helperbot.entity.HelperEntity;
           import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+          import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
           import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
           import net.minecraft.network.RegistryByteBuf;
           import net.minecraft.network.codec.PacketCodec;
@@ -415,6 +423,7 @@ jobs:
               public static void registerPayloads() {
                   PayloadTypeRegistry.playC2S().register(SpawnHelperC2SPayload.ID, SpawnHelperC2SPayload.CODEC);
                   PayloadTypeRegistry.playS2C().register(OpenSpawnMenuS2CPayload.ID, OpenSpawnMenuS2CPayload.CODEC);
+                  PayloadTypeRegistry.playS2C().register(SyncHelperSkinS2CPayload.ID, SyncHelperSkinS2CPayload.CODEC);
               }
 
               public static void registerServerReceivers() {
@@ -426,6 +435,32 @@ jobs:
                           }
                       });
                   });
+              }
+
+              public static void syncSkinToPlayer(HelperEntity helper, ServerPlayerEntity player) {
+                  if (ServerPlayNetworking.canSend(player, SyncHelperSkinS2CPayload.ID)) {
+                      ServerPlayNetworking.send(player, new SyncHelperSkinS2CPayload(
+                              helper.getId(),
+                              helper.getSkinId(),
+                              helper.isSlimSkin()
+                      ));
+                  }
+              }
+
+              public static void syncSkinToTracking(HelperEntity helper) {
+                  if (!(helper.getEntityWorld() instanceof ServerWorld)) {
+                      return;
+                  }
+                  SyncHelperSkinS2CPayload payload = new SyncHelperSkinS2CPayload(
+                          helper.getId(),
+                          helper.getSkinId(),
+                          helper.isSlimSkin()
+                  );
+                  for (ServerPlayerEntity tracker : PlayerLookup.tracking(helper)) {
+                      if (ServerPlayNetworking.canSend(tracker, SyncHelperSkinS2CPayload.ID)) {
+                          ServerPlayNetworking.send(tracker, payload);
+                      }
+                  }
               }
 
               public record SpawnHelperC2SPayload(String name, String skinId, boolean slim) implements CustomPayload {
@@ -451,6 +486,23 @@ jobs:
 
                   public static final PacketCodec<RegistryByteBuf, OpenSpawnMenuS2CPayload> CODEC =
                           PacketCodec.unit(new OpenSpawnMenuS2CPayload());
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record SyncHelperSkinS2CPayload(int entityId, String skinId, boolean slim) implements CustomPayload {
+                  public static final CustomPayload.Id<SyncHelperSkinS2CPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "sync_helper_skin"));
+
+                  public static final PacketCodec<RegistryByteBuf, SyncHelperSkinS2CPayload> CODEC = PacketCodec.tuple(
+                          PacketCodecs.INTEGER, SyncHelperSkinS2CPayload::entityId,
+                          PacketCodecs.STRING, SyncHelperSkinS2CPayload::skinId,
+                          PacketCodecs.BOOLEAN, SyncHelperSkinS2CPayload::slim,
+                          SyncHelperSkinS2CPayload::new
+                  );
 
                   @Override
                   public Id<? extends CustomPayload> getId() {
@@ -2093,6 +2145,8 @@ jobs:
                   helper.setHomePos(player.getBlockPos());
                   helper.setFollowTarget(player.getUuid());
                   world.spawnEntity(helper);
+                  HelperNetworking.syncSkinToPlayer(helper, player);
+                  HelperNetworking.syncSkinToTracking(helper);
 
                   String modelLabel = skin.slim() ? "slim" : "wide";
                   onSuccess.accept(Text.literal(
@@ -2110,6 +2164,10 @@ jobs:
 
                   HelperSkinRegistry.SkinEntry resolved = HelperSkinRegistry.resolveForSpawn(helper.getHelperLabel(), skinQuery, null);
                   helper.setSkin(resolved.id(), resolved.slim());
+                  HelperNetworking.syncSkinToTracking(helper);
+                  if (source.getPlayer() != null) {
+                      HelperNetworking.syncSkinToPlayer(helper, source.getPlayer());
+                  }
                   String modelLabel = resolved.slim() ? "slim" : "wide";
                   source.sendFeedback(() -> Text.literal("§a[" + helper.getHelperLabel() + "] §fНовый скин: §b" + resolved.name() + " §7(" + modelLabel + ")"), false);
                   return 1;
@@ -2473,15 +2531,30 @@ jobs:
           import net.minecraft.client.util.math.MatrixStack;
           import net.minecraft.util.Identifier;
 
+          import java.util.Collections;
           import java.util.Map;
+          import java.util.WeakHashMap;
           import java.util.concurrent.ConcurrentHashMap;
 
           public class HelperEntityRenderer extends BipedEntityRenderer<HelperEntity, PlayerEntityRenderState, PlayerEntityModel> {
               private static final Identifier DEFAULT_TEXTURE = Identifier.ofVanilla("textures/entity/player/wide/steve.png");
 
+              private static final Map<Integer, SyncedSkin> CLIENT_SKINS = new ConcurrentHashMap<>();
+              private static final Map<Integer, String> LAST_LOGGED = new ConcurrentHashMap<>();
+
               private final PlayerEntityModel wideModel;
               private final PlayerEntityModel slimModel;
-              private final Map<Integer, ResolvedSkin> skinCache = new ConcurrentHashMap<>();
+              private final Map<PlayerEntityRenderState, ResolvedSkin> stateSkins =
+                      Collections.synchronizedMap(new WeakHashMap<>());
+
+              public static void setClientSkin(int entityId, String skinId, boolean slim) {
+                  CLIENT_SKINS.put(entityId, new SyncedSkin(skinId, slim));
+              }
+
+              public static void clearClientSkins() {
+                  CLIENT_SKINS.clear();
+                  LAST_LOGGED.clear();
+              }
 
               public HelperEntityRenderer(EntityRendererFactory.Context context) {
                   this(context, new PlayerEntityModel(context.getPart(EntityModelLayers.PLAYER), false));
@@ -2494,6 +2567,12 @@ jobs:
                   EquipmentModelData<BipedEntityModel<PlayerEntityRenderState>> armorModels =
                           EntityModelLayers.ZOMBIE_EQUIPMENT.map(layer -> new BipedEntityModel<PlayerEntityRenderState>(context.getPart(layer)));
                   this.addFeature(new ArmorFeatureRenderer<>(this, armorModels, context.getEquipmentRenderer()));
+              }
+
+              private record SyncedSkin(String skinId, boolean slim) {
+              }
+
+              private record ResolvedSkin(Identifier texture, boolean slim) {
               }
           EOF
 
@@ -2511,7 +2590,6 @@ jobs:
               @Override
               public void updateRenderState(HelperEntity entity, PlayerEntityRenderState state, float tickProgress) {
                   super.updateRenderState(entity, state, tickProgress);
-                  state.id = entity.getId();
                   state.hatVisible = true;
                   state.jacketVisible = true;
                   state.leftSleeveVisible = true;
@@ -2519,32 +2597,39 @@ jobs:
                   state.leftPantsLegVisible = true;
                   state.rightPantsLegVisible = true;
 
-                  HelperSkinRegistry.SkinEntry entry = HelperSkinRegistry.getById(entity.getSkinId());
+                  SyncedSkin synced = CLIENT_SKINS.get(entity.getId());
+                  String skinId = synced != null ? synced.skinId() : entity.getSkinId();
+                  boolean slim = synced != null ? synced.slim() : entity.isSlimSkin();
+
+                  HelperSkinRegistry.SkinEntry entry = HelperSkinRegistry.getById(skinId);
                   Identifier texture = entry != null ? entry.texture() : DEFAULT_TEXTURE;
-                  boolean slim = entity.isSlimSkin();
-                  if (this.skinCache.size() > 512) {
-                      this.skinCache.clear();
+                  this.stateSkins.put(state, new ResolvedSkin(texture, slim));
+
+                  String logKey = skinId + "|" + slim + "|" + texture;
+                  if (!logKey.equals(LAST_LOGGED.put(entity.getId(), logKey))) {
+                      System.out.println("[HelperBot][Render] id=" + entity.getId()
+                              + " name=" + entity.getHelperLabel()
+                              + " tracked=" + entity.getSkinId()
+                              + " synced=" + (synced != null ? synced.skinId() : "none")
+                              + " tex=" + texture
+                              + " slim=" + slim);
                   }
-                  this.skinCache.put(state.id, new ResolvedSkin(texture, slim));
               }
 
               @Override
               public void render(PlayerEntityRenderState state, MatrixStack matrices, OrderedRenderCommandQueue queue, CameraRenderState cameraRenderState) {
-                  ResolvedSkin skin = this.skinCache.get(state.id);
+                  ResolvedSkin skin = this.stateSkins.get(state);
                   this.model = (skin != null && skin.slim()) ? this.slimModel : this.wideModel;
                   super.render(state, matrices, queue, cameraRenderState);
               }
 
               @Override
               public Identifier getTexture(PlayerEntityRenderState state) {
-                  ResolvedSkin skin = this.skinCache.get(state.id);
+                  ResolvedSkin skin = this.stateSkins.get(state);
                   return skin != null ? skin.texture() : DEFAULT_TEXTURE;
               }
-
-              private record ResolvedSkin(Identifier texture, boolean slim) {
-              }
           }
-          EOF
+          EOF 
 
       - name: Block 37 - HelperBotClient.java
         shell: bash
@@ -2554,10 +2639,12 @@ jobs:
           package com.helperbot.client;
 
           import com.helperbot.HelperBotMod;
+          import com.helperbot.entity.HelperEntity;
           import com.helperbot.network.HelperNetworking;
           import net.fabricmc.api.ClientModInitializer;
           import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
           import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
           import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
           import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
           import net.minecraft.client.gui.screen.ingame.HandledScreens;
@@ -2601,6 +2688,19 @@ jobs:
                               }
                           })
                   );
+
+                  ClientPlayNetworking.registerGlobalReceiver(
+                          HelperNetworking.SyncHelperSkinS2CPayload.ID,
+                          (payload, context) -> context.client().execute(() -> {
+                              HelperEntityRenderer.setClientSkin(payload.entityId(), payload.skinId(), payload.slim());
+                              if (context.client().world != null
+                                      && context.client().world.getEntityById(payload.entityId()) instanceof HelperEntity helper) {
+                                  helper.setSkin(payload.skinId(), payload.slim());
+                              }
+                          })
+                  );
+
+                  ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> HelperEntityRenderer.clearClientSkins());
               }
           }
           EOF
