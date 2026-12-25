@@ -46,7 +46,7 @@ jobs:
           loader_version=0.17.3
           fabric_version=0.138.4+1.21.10
 
-          mod_version=2.1.0
+          mod_version=2.2.0
           maven_group=com.helperbot
           archives_base_name=helperbot
           EOF
@@ -104,7 +104,7 @@ jobs:
             "id": "helperbot",
             "version": "${version}",
             "name": "Helper Bot",
-            "description": "Помощник со 100-слотовым инвентарём, бронёй, фильтром копки, прогрузкой ферм, боем, строительством, следованием с авто-телепортом и выбором скинов перед призывом.",
+            "description": "Помощник со 100-слотовым инвентарём, настройками прямо в GUI, удалённым списком помощников с превью инвентаря, бронёй, фильтром копки, прогрузкой ферм, боем, строительством и выбором скинов.",
             "authors": [
               "CustomMod"
             ],
@@ -131,7 +131,8 @@ jobs:
           {
             "entity.helperbot.helper": "Помощник",
             "key.category.helperbot.main": "Helper Bot",
-            "key.helperbot.spawn_menu": "Меню призыва помощника"
+            "key.helperbot.spawn_menu": "Меню призыва помощника",
+            "key.helperbot.helpers_menu": "Список помощников"
           }
           EOF
 
@@ -539,13 +540,25 @@ jobs:
           import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
           import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
           import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+          import net.minecraft.entity.Entity;
+          import net.minecraft.item.ItemStack;
           import net.minecraft.network.RegistryByteBuf;
           import net.minecraft.network.codec.PacketCodec;
           import net.minecraft.network.codec.PacketCodecs;
           import net.minecraft.network.packet.CustomPayload;
+          import net.minecraft.network.packet.s2c.play.PositionFlag;
+          import net.minecraft.server.MinecraftServer;
           import net.minecraft.server.network.ServerPlayerEntity;
           import net.minecraft.server.world.ServerWorld;
+          import net.minecraft.text.Text;
           import net.minecraft.util.Identifier;
+          import org.jetbrains.annotations.Nullable;
+
+          import java.util.ArrayList;
+          import java.util.Comparator;
+          import java.util.List;
+          import java.util.Set;
+          import java.util.UUID;
 
           public final class HelperNetworking {
               private HelperNetworking() {
@@ -553,8 +566,15 @@ jobs:
 
               public static void registerPayloads() {
                   PayloadTypeRegistry.playC2S().register(SpawnHelperC2SPayload.ID, SpawnHelperC2SPayload.CODEC);
+                  PayloadTypeRegistry.playC2S().register(RequestHelperListC2SPayload.ID, RequestHelperListC2SPayload.CODEC);
+                  PayloadTypeRegistry.playC2S().register(OpenHelperInventoryC2SPayload.ID, OpenHelperInventoryC2SPayload.CODEC);
+                  PayloadTypeRegistry.playC2S().register(UpdateHelperSettingC2SPayload.ID, UpdateHelperSettingC2SPayload.CODEC);
+                  PayloadTypeRegistry.playC2S().register(TeleportHelperC2SPayload.ID, TeleportHelperC2SPayload.CODEC);
+
                   PayloadTypeRegistry.playS2C().register(OpenSpawnMenuS2CPayload.ID, OpenSpawnMenuS2CPayload.CODEC);
                   PayloadTypeRegistry.playS2C().register(SyncHelperSkinS2CPayload.ID, SyncHelperSkinS2CPayload.CODEC);
+                  PayloadTypeRegistry.playS2C().register(HelperListS2CPayload.ID, HelperListS2CPayload.CODEC);
+                  PayloadTypeRegistry.playS2C().register(SyncHelperPanelS2CPayload.ID, SyncHelperPanelS2CPayload.CODEC);
               }
 
               public static void registerServerReceivers() {
@@ -566,6 +586,121 @@ jobs:
                           }
                       });
                   });
+
+                  ServerPlayNetworking.registerGlobalReceiver(RequestHelperListC2SPayload.ID, (payload, context) -> {
+                      ServerPlayerEntity player = context.player();
+                      context.server().execute(() -> {
+                          if (player != null) {
+                              sendHelperList(player);
+                          }
+                      });
+                  });
+
+                  ServerPlayNetworking.registerGlobalReceiver(OpenHelperInventoryC2SPayload.ID, (payload, context) -> {
+                      ServerPlayerEntity player = context.player();
+                      context.server().execute(() -> {
+                          if (player == null) {
+                              return;
+                          }
+                          HelperEntity helper = findHelperByUuid(context.server(), payload.uuid());
+                          if (helper == null) {
+                              player.sendMessage(Text.literal("§cПомощник не найден (возможно, он удалён или его чанк не загружен)."), false);
+                              sendHelperList(player);
+                              return;
+                          }
+                          helper.openInventoryScreen(player, payload.initialTab());
+                      });
+                  });
+
+                  ServerPlayNetworking.registerGlobalReceiver(UpdateHelperSettingC2SPayload.ID, (payload, context) -> {
+                      ServerPlayerEntity player = context.player();
+                      context.server().execute(() -> {
+                          if (player == null) {
+                              return;
+                          }
+                          HelperEntity helper = findHelperByUuid(context.server(), payload.uuid());
+                          if (helper == null) {
+                              player.sendMessage(Text.literal("§cПомощник не найден (возможно, он удалён или его чанк не загружен)."), false);
+                              player.closeHandledScreen();
+                              sendHelperList(player);
+                              return;
+                          }
+                          helper.applySettingFromGui(player, payload.key(), payload.value());
+                          HelperEntity current = findHelperByUuid(context.server(), payload.uuid());
+                          if (current != null) {
+                              sendHelperPanel(player, current);
+                          } else {
+                              player.closeHandledScreen();
+                              sendHelperList(player);
+                          }
+                      });
+                  });
+
+                  ServerPlayNetworking.registerGlobalReceiver(TeleportHelperC2SPayload.ID, (payload, context) -> {
+                      ServerPlayerEntity player = context.player();
+                      context.server().execute(() -> {
+                          if (player == null) {
+                              return;
+                          }
+                          HelperEntity helper = findHelperByUuid(context.server(), payload.uuid());
+                          if (helper == null) {
+                              player.sendMessage(Text.literal("§cПомощник не найден в загруженных чанках."), false);
+                              sendHelperList(player);
+                              return;
+                          }
+                          ServerWorld targetWorld = player.getEntityWorld();
+                          String label = helper.getHelperLabel();
+                          if (helper.getEntityWorld() == targetWorld) {
+                              helper.requestTeleport(player.getX(), player.getY(), player.getZ());
+                              helper.setHomePos(player.getBlockPos());
+                          } else {
+                              helper.teleport(targetWorld, player.getX(), player.getY(), player.getZ(), Set.of(), player.getYaw(), 0.0f, false);
+                              HelperEntity moved = findHelperByUuid(context.server(), payload.uuid());
+                              if (moved != null) {
+                                  moved.setHomePos(player.getBlockPos());
+                              }
+                          }
+                          player.sendMessage(Text.literal("§aПомощник '§e" + label + "§a' телепортирован к вам."), true);
+                          sendHelperList(player);
+                      });
+                  });
+              }
+
+              @Nullable
+              public static HelperEntity findHelperByUuid(MinecraftServer server, UUID uuid) {
+                  for (ServerWorld world : server.getWorlds()) {
+                      Entity entity = world.getEntity(uuid);
+                      if (entity instanceof HelperEntity helper && helper.isAlive() && !helper.isRemoved()) {
+                          return helper;
+                      }
+                  }
+                  return null;
+              }
+
+              public static void sendHelperList(ServerPlayerEntity player) {
+                  if (!ServerPlayNetworking.canSend(player, HelperListS2CPayload.ID)) {
+                      return;
+                  }
+                  MinecraftServer server = player.getEntityWorld().getServer();
+                  List<HelperSummary> summaries = new ArrayList<>();
+                  for (ServerWorld world : server.getWorlds()) {
+                      List<? extends HelperEntity> helpers = world.getEntitiesByType(
+                              HelperBotMod.HELPER_ENTITY_TYPE,
+                              e -> e.isAlive() && !e.isRemoved()
+                      );
+                      for (HelperEntity helper : helpers) {
+                          summaries.add(helper.buildSummary(player));
+                      }
+                  }
+                  summaries.sort(Comparator.comparing(s -> s.name().toLowerCase()));
+                  ServerPlayNetworking.send(player, new HelperListS2CPayload(summaries));
+              }
+
+              public static void sendHelperPanel(ServerPlayerEntity player, HelperEntity helper) {
+                  if (!ServerPlayNetworking.canSend(player, SyncHelperPanelS2CPayload.ID)) {
+                      return;
+                  }
+                  ServerPlayNetworking.send(player, new SyncHelperPanelS2CPayload(helper.buildPanelSnapshot(player)));
               }
 
               public static void syncSkinToPlayer(HelperEntity helper, ServerPlayerEntity player) {
@@ -596,6 +731,200 @@ jobs:
                   }
               }
 
+              private static String safe(@Nullable String s) {
+                  return s == null ? "" : s;
+              }
+
+              private static void writeUuid(RegistryByteBuf buf, UUID uuid) {
+                  buf.writeLong(uuid.getMostSignificantBits());
+                  buf.writeLong(uuid.getLeastSignificantBits());
+              }
+
+              private static UUID readUuid(RegistryByteBuf buf) {
+                  return new UUID(buf.readLong(), buf.readLong());
+              }
+
+              public record HelperSummary(
+                      UUID uuid,
+                      String name,
+                      String skinId,
+                      boolean slim,
+                      boolean hideArmor,
+                      String taskName,
+                      String taskLabel,
+                      float health,
+                      float maxHealth,
+                      int usedSlots,
+                      int x,
+                      int y,
+                      int z,
+                      String dimension,
+                      int distance,
+                      List<ItemStack> previewItems
+              ) {
+                  public static void write(RegistryByteBuf buf, HelperSummary s) {
+                      writeUuid(buf, s.uuid);
+                      buf.writeString(safe(s.name));
+                      buf.writeString(safe(s.skinId));
+                      buf.writeBoolean(s.slim);
+                      buf.writeBoolean(s.hideArmor);
+                      buf.writeString(safe(s.taskName));
+                      buf.writeString(safe(s.taskLabel));
+                      buf.writeFloat(s.health);
+                      buf.writeFloat(s.maxHealth);
+                      buf.writeInt(s.usedSlots);
+                      buf.writeInt(s.x);
+                      buf.writeInt(s.y);
+                      buf.writeInt(s.z);
+                      buf.writeString(safe(s.dimension));
+                      buf.writeInt(s.distance);
+                      buf.writeInt(s.previewItems.size());
+                      for (ItemStack stack : s.previewItems) {
+                          ItemStack.OPTIONAL_PACKET_CODEC.encode(buf, stack == null ? ItemStack.EMPTY : stack);
+                      }
+                  }
+
+                  public static HelperSummary read(RegistryByteBuf buf) {
+                      UUID uuid = readUuid(buf);
+                      String name = buf.readString();
+                      String skinId = buf.readString();
+                      boolean slim = buf.readBoolean();
+                      boolean hideArmor = buf.readBoolean();
+                      String taskName = buf.readString();
+                      String taskLabel = buf.readString();
+                      float health = buf.readFloat();
+                      float maxHealth = buf.readFloat();
+                      int usedSlots = buf.readInt();
+                      int x = buf.readInt();
+                      int y = buf.readInt();
+                      int z = buf.readInt();
+                      String dimension = buf.readString();
+                      int distance = buf.readInt();
+                      int itemCount = Math.max(0, Math.min(16, buf.readInt()));
+                      List<ItemStack> items = new ArrayList<>(itemCount);
+                      for (int i = 0; i < itemCount; i++) {
+                          items.add(ItemStack.OPTIONAL_PACKET_CODEC.decode(buf));
+                      }
+                      return new HelperSummary(
+                              uuid, name, skinId, slim, hideArmor, taskName, taskLabel,
+                              health, maxHealth, usedSlots, x, y, z, dimension, distance, items
+                      );
+                  }
+              }
+
+              public record HelperPanelSnapshot(
+                      UUID uuid,
+                      String name,
+                      String skinId,
+                      boolean slim,
+                      boolean hideArmor,
+                      String taskName,
+                      float health,
+                      float maxHealth,
+                      int usedSlots,
+                      int x,
+                      int y,
+                      int z,
+                      String dimension,
+                      String mineMode,
+                      int mineRadius,
+                      int tunnelWidth,
+                      int tunnelHeight,
+                      int tunnelLength,
+                      int stairTargetY,
+                      boolean autoTeleport,
+                      boolean autoTorch,
+                      boolean sealFluids,
+                      boolean toolDurability,
+                      boolean showAreaBorder,
+                      boolean hasArea,
+                      String areaText,
+                      boolean hasDeposit,
+                      String depositText,
+                      int whitelistCount,
+                      int blacklistCount,
+                      String buildShape,
+                      int buildParam1,
+                      int buildParam2,
+                      String statusMessage
+              ) {
+                  public static void write(RegistryByteBuf buf, HelperPanelSnapshot s) {
+                      writeUuid(buf, s.uuid);
+                      buf.writeString(safe(s.name));
+                      buf.writeString(safe(s.skinId));
+                      buf.writeBoolean(s.slim);
+                      buf.writeBoolean(s.hideArmor);
+                      buf.writeString(safe(s.taskName));
+                      buf.writeFloat(s.health);
+                      buf.writeFloat(s.maxHealth);
+                      buf.writeInt(s.usedSlots);
+                      buf.writeInt(s.x);
+                      buf.writeInt(s.y);
+                      buf.writeInt(s.z);
+                      buf.writeString(safe(s.dimension));
+                      buf.writeString(safe(s.mineMode));
+                      buf.writeInt(s.mineRadius);
+                      buf.writeInt(s.tunnelWidth);
+                      buf.writeInt(s.tunnelHeight);
+                      buf.writeInt(s.tunnelLength);
+                      buf.writeInt(s.stairTargetY);
+                      buf.writeBoolean(s.autoTeleport);
+                      buf.writeBoolean(s.autoTorch);
+                      buf.writeBoolean(s.sealFluids);
+                      buf.writeBoolean(s.toolDurability);
+                      buf.writeBoolean(s.showAreaBorder);
+                      buf.writeBoolean(s.hasArea);
+                      buf.writeString(safe(s.areaText));
+                      buf.writeBoolean(s.hasDeposit);
+                      buf.writeString(safe(s.depositText));
+                      buf.writeInt(s.whitelistCount);
+                      buf.writeInt(s.blacklistCount);
+                      buf.writeString(safe(s.buildShape));
+                      buf.writeInt(s.buildParam1);
+                      buf.writeInt(s.buildParam2);
+                      buf.writeString(safe(s.statusMessage));
+                  }
+
+                  public static HelperPanelSnapshot read(RegistryByteBuf buf) {
+                      return new HelperPanelSnapshot(
+                              readUuid(buf),
+                              buf.readString(),
+                              buf.readString(),
+                              buf.readBoolean(),
+                              buf.readBoolean(),
+                              buf.readString(),
+                              buf.readFloat(),
+                              buf.readFloat(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readString(),
+                              buf.readString(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readBoolean(),
+                              buf.readBoolean(),
+                              buf.readBoolean(),
+                              buf.readBoolean(),
+                              buf.readBoolean(),
+                              buf.readBoolean(),
+                              buf.readString(),
+                              buf.readBoolean(),
+                              buf.readString(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readString(),
+                              buf.readInt(),
+                              buf.readInt(),
+                              buf.readString()
+                      );
+                  }
+              }
+
               public record SpawnHelperC2SPayload(String name, String skinId, boolean slim) implements CustomPayload {
                   public static final CustomPayload.Id<SpawnHelperC2SPayload> ID =
                           new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "spawn_helper"));
@@ -605,6 +934,71 @@ jobs:
                           PacketCodecs.STRING, SpawnHelperC2SPayload::skinId,
                           PacketCodecs.BOOLEAN, SpawnHelperC2SPayload::slim,
                           SpawnHelperC2SPayload::new
+                  );
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record RequestHelperListC2SPayload() implements CustomPayload {
+                  public static final CustomPayload.Id<RequestHelperListC2SPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "request_helper_list"));
+
+                  public static final PacketCodec<RegistryByteBuf, RequestHelperListC2SPayload> CODEC =
+                          PacketCodec.unit(new RequestHelperListC2SPayload());
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record OpenHelperInventoryC2SPayload(UUID uuid, int initialTab) implements CustomPayload {
+                  public static final CustomPayload.Id<OpenHelperInventoryC2SPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "open_helper_inv"));
+
+                  public static final PacketCodec<RegistryByteBuf, OpenHelperInventoryC2SPayload> CODEC = PacketCodec.ofStatic(
+                          (buf, p) -> {
+                              writeUuid(buf, p.uuid);
+                              buf.writeInt(p.initialTab);
+                          },
+                          buf -> new OpenHelperInventoryC2SPayload(readUuid(buf), buf.readInt())
+                  );
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record UpdateHelperSettingC2SPayload(UUID uuid, String key, int value) implements CustomPayload {
+                  public static final CustomPayload.Id<UpdateHelperSettingC2SPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "update_helper_setting"));
+
+                  public static final PacketCodec<RegistryByteBuf, UpdateHelperSettingC2SPayload> CODEC = PacketCodec.ofStatic(
+                          (buf, p) -> {
+                              writeUuid(buf, p.uuid);
+                              buf.writeString(safe(p.key));
+                              buf.writeInt(p.value);
+                          },
+                          buf -> new UpdateHelperSettingC2SPayload(readUuid(buf), buf.readString(), buf.readInt())
+                  );
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record TeleportHelperC2SPayload(UUID uuid) implements CustomPayload {
+                  public static final CustomPayload.Id<TeleportHelperC2SPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "teleport_helper"));
+
+                  public static final PacketCodec<RegistryByteBuf, TeleportHelperC2SPayload> CODEC = PacketCodec.ofStatic(
+                          (buf, p) -> writeUuid(buf, p.uuid),
+                          buf -> new TeleportHelperC2SPayload(readUuid(buf))
                   );
 
                   @Override
@@ -636,6 +1030,48 @@ jobs:
                           PacketCodecs.BOOLEAN, SyncHelperSkinS2CPayload::slim,
                           PacketCodecs.BOOLEAN, SyncHelperSkinS2CPayload::hideArmor,
                           SyncHelperSkinS2CPayload::new
+                  );
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record HelperListS2CPayload(List<HelperSummary> helpers) implements CustomPayload {
+                  public static final CustomPayload.Id<HelperListS2CPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "helper_list"));
+
+                  public static final PacketCodec<RegistryByteBuf, HelperListS2CPayload> CODEC = PacketCodec.ofStatic(
+                          (buf, p) -> {
+                              buf.writeInt(p.helpers.size());
+                              for (HelperSummary s : p.helpers) {
+                                  HelperSummary.write(buf, s);
+                              }
+                          },
+                          buf -> {
+                              int count = Math.max(0, Math.min(256, buf.readInt()));
+                              List<HelperSummary> list = new ArrayList<>(count);
+                              for (int i = 0; i < count; i++) {
+                                  list.add(HelperSummary.read(buf));
+                              }
+                              return new HelperListS2CPayload(list);
+                          }
+                  );
+
+                  @Override
+                  public Id<? extends CustomPayload> getId() {
+                      return ID;
+                  }
+              }
+
+              public record SyncHelperPanelS2CPayload(HelperPanelSnapshot snapshot) implements CustomPayload {
+                  public static final CustomPayload.Id<SyncHelperPanelS2CPayload> ID =
+                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "sync_helper_panel"));
+
+                  public static final PacketCodec<RegistryByteBuf, SyncHelperPanelS2CPayload> CODEC = PacketCodec.ofStatic(
+                          (buf, p) -> HelperPanelSnapshot.write(buf, p.snapshot),
+                          buf -> new SyncHelperPanelS2CPayload(HelperPanelSnapshot.read(buf))
                   );
 
                   @Override
@@ -819,6 +1255,10 @@ jobs:
                   this.entity = entity;
               }
 
+              public HelperEntity getEntity() {
+                  return this.entity;
+              }
+
               @Override
               public int size() {
                   return SLOTS.length;
@@ -881,7 +1321,7 @@ jobs:
 
               @Override
               public boolean canPlayerUse(PlayerEntity player) {
-                  return this.entity.isAlive() && !this.entity.isRemoved() && player.squaredDistanceTo(this.entity) <= 144.0;
+                  return this.entity.isAlive() && !this.entity.isRemoved();
               }
 
               @Override
@@ -919,20 +1359,26 @@ jobs:
           public class HelperScreenHandler extends ScreenHandler {
               public static final int PAGE_SIZE = 50;
               public static final int TOTAL_PAGES = 2;
+              public static final int TOTAL_TABS = 4;
+
+              public static final int TAB_INVENTORY = 0;
+              public static final int TAB_TASKS = 1;
+              public static final int TAB_MINING = 2;
+              public static final int TAB_SETTINGS = 3;
 
               private final Inventory storage;
               private final Inventory equipment;
               private final PropertyDelegate properties;
 
               public HelperScreenHandler(int syncId, PlayerInventory playerInventory) {
-                  this(syncId, playerInventory, new SimpleInventory(HelperEntity.STORAGE_SIZE), new SimpleInventory(6), new ArrayPropertyDelegate(2));
+                  this(syncId, playerInventory, new SimpleInventory(HelperEntity.STORAGE_SIZE), new SimpleInventory(6), new ArrayPropertyDelegate(3));
               }
 
               public HelperScreenHandler(int syncId, PlayerInventory playerInventory, Inventory storage, Inventory equipment, PropertyDelegate properties) {
                   super(HelperBotMod.HELPER_SCREEN_HANDLER, syncId);
                   checkSize(storage, HelperEntity.STORAGE_SIZE);
                   checkSize(equipment, 6);
-                  checkDataCount(properties, 2);
+                  checkDataCount(properties, 3);
 
                   this.storage = storage;
                   this.equipment = equipment;
@@ -941,27 +1387,27 @@ jobs:
 
                   for (int i = 0; i < 4; i++) {
                       EquipmentSlot armorSlot = HelperEquipmentInventory.SLOTS[i];
-                      this.addSlot(new ArmorEquipmentSlot(equipment, i, 8, 24 + i * 18, armorSlot));
+                      this.addSlot(new ArmorEquipmentSlot(this, equipment, i, 12, 49 + i * 18, armorSlot));
                   }
 
-                  this.addSlot(new Slot(equipment, 4, 8, 100));
-                  this.addSlot(new Slot(equipment, 5, 8, 118));
+                  this.addSlot(new TabAwareSlot(this, equipment, 4, 12, 124));
+                  this.addSlot(new TabAwareSlot(this, equipment, 5, 12, 142));
 
                   for (int row = 0; row < 5; row++) {
                       for (int col = 0; col < 10; col++) {
                           int localIndex = row * 10 + col;
-                          this.addSlot(new PagedStorageSlot(this, storage, localIndex, 36 + col * 18, 24 + row * 18));
+                          this.addSlot(new PagedStorageSlot(this, storage, localIndex, 37 + col * 18, 49 + row * 18));
                       }
                   }
 
                   for (int row = 0; row < 3; row++) {
                       for (int col = 0; col < 9; col++) {
-                          this.addSlot(new Slot(playerInventory, col + row * 9 + 9, 36 + col * 18, 146 + row * 18));
+                          this.addSlot(new TabAwareSlot(this, playerInventory, col + row * 9 + 9, 46 + col * 18, 172 + row * 18));
                       }
                   }
 
                   for (int col = 0; col < 9; col++) {
-                      this.addSlot(new Slot(playerInventory, col, 36 + col * 18, 204));
+                      this.addSlot(new TabAwareSlot(this, playerInventory, col, 46 + col * 18, 228));
                   }
               }
           EOF
@@ -980,6 +1426,14 @@ jobs:
                   return this.properties.get(1) != 0;
               }
 
+              public int getTab() {
+                  return Math.max(0, Math.min(TOTAL_TABS - 1, this.properties.get(2)));
+              }
+
+              public boolean isForEntity(HelperEntity entity) {
+                  return this.equipment instanceof HelperEquipmentInventory he && he.getEntity() == entity;
+              }
+
               @Override
               public boolean onButtonClick(PlayerEntity player, int id) {
                   if (id >= 0 && id < TOTAL_PAGES) {
@@ -989,6 +1443,11 @@ jobs:
                   }
                   if (id == 2) {
                       this.properties.set(1, this.properties.get(1) == 0 ? 1 : 0);
+                      this.sendContentUpdates();
+                      return true;
+                  }
+                  if (id >= 10 && id < 10 + TOTAL_TABS) {
+                      this.properties.set(2, id - 10);
                       this.sendContentUpdates();
                       return true;
                   }
@@ -1012,6 +1471,9 @@ jobs:
 
               @Override
               public ItemStack quickMove(PlayerEntity player, int slotIndex) {
+                  if (this.getTab() != TAB_INVENTORY) {
+                      return ItemStack.EMPTY;
+                  }
                   ItemStack result = ItemStack.EMPTY;
                   Slot slot = this.slots.get(slotIndex);
                   if (slot != null && slot.hasStack()) {
@@ -1065,11 +1527,25 @@ jobs:
           set -e
           cat << 'EOF' >> src/main/java/com/helperbot/screen/HelperScreenHandler.java
 
-              private static class ArmorEquipmentSlot extends Slot {
+              private static class TabAwareSlot extends Slot {
+                  private final HelperScreenHandler handler;
+
+                  public TabAwareSlot(HelperScreenHandler handler, Inventory inventory, int index, int x, int y) {
+                      super(inventory, index, x, y);
+                      this.handler = handler;
+                  }
+
+                  @Override
+                  public boolean isEnabled() {
+                      return this.handler.getTab() == TAB_INVENTORY;
+                  }
+              }
+
+              private static class ArmorEquipmentSlot extends TabAwareSlot {
                   private final EquipmentSlot requiredSlot;
 
-                  public ArmorEquipmentSlot(Inventory inventory, int index, int x, int y, EquipmentSlot requiredSlot) {
-                      super(inventory, index, x, y);
+                  public ArmorEquipmentSlot(HelperScreenHandler handler, Inventory inventory, int index, int x, int y, EquipmentSlot requiredSlot) {
+                      super(handler, inventory, index, x, y);
                       this.requiredSlot = requiredSlot;
                   }
 
@@ -1085,12 +1561,12 @@ jobs:
                   }
               }
 
-              private static class PagedStorageSlot extends Slot {
+              private static class PagedStorageSlot extends TabAwareSlot {
                   private final HelperScreenHandler handler;
                   private final int localIndex;
 
                   public PagedStorageSlot(HelperScreenHandler handler, Inventory inventory, int localIndex, int x, int y) {
-                      super(inventory, localIndex, x, y);
+                      super(handler, inventory, localIndex, x, y);
                       this.handler = handler;
                       this.localIndex = localIndex;
                   }
@@ -1358,6 +1834,10 @@ jobs:
               public SimpleInventory getStorage() { return this.storage; }
               public HelperTask getTask() { return this.task; }
               public BlockPos getHomePos() { return this.homePos; }
+              public int getMineRadius() { return this.mineRadius; }
+              public String getBuildShape() { return this.buildShape; }
+              public int getBuildParam1() { return this.buildParam1; }
+              public int getBuildParam2() { return this.buildParam2; }
 
               public void setHomePos(BlockPos pos) {
                   this.homePos = pos.toImmutable();
@@ -1503,34 +1983,48 @@ jobs:
               }
 
               public void openInventoryScreen(ServerPlayerEntity player) {
+                  openInventoryScreen(player, HelperScreenHandler.TAB_INVENTORY);
+              }
+
+              public void openInventoryScreen(ServerPlayerEntity player, int initialTab) {
+                  final int clampedTab = Math.max(0, Math.min(HelperScreenHandler.TOTAL_TABS - 1, initialTab));
                   PropertyDelegate props = new PropertyDelegate() {
                       private int page = 0;
+                      private int tab = clampedTab;
 
                       @Override
                       public int get(int index) {
-                          return index == 1 ? (HelperEntity.this.isArmorHidden() ? 1 : 0) : this.page;
+                          return switch (index) {
+                              case 1 -> HelperEntity.this.isArmorHidden() ? 1 : 0;
+                              case 2 -> this.tab;
+                              default -> this.page;
+                          };
                       }
 
                       @Override
                       public void set(int index, int value) {
                           if (index == 0) {
-                              this.page = value;
+                              this.page = Math.max(0, Math.min(HelperScreenHandler.TOTAL_PAGES - 1, value));
                           } else if (index == 1) {
                               HelperEntity.this.setArmorHidden(value != 0);
                               HelperNetworking.syncSkinToTracking(HelperEntity.this);
                               HelperNetworking.syncSkinToPlayer(HelperEntity.this, player);
+                              HelperNetworking.sendHelperPanel(player, HelperEntity.this);
+                          } else if (index == 2) {
+                              this.tab = Math.max(0, Math.min(HelperScreenHandler.TOTAL_TABS - 1, value));
                           }
                       }
 
                       @Override
                       public int size() {
-                          return 2;
+                          return 3;
                       }
                   };
                   player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
                           (syncId, playerInv, p) -> new HelperScreenHandler(syncId, playerInv, this.storage, this.equipmentInventory, props),
-                          Text.literal(getHelperLabel() + " — 100 слотов")
+                          Text.literal(getHelperLabel())
                   ));
+                  HelperNetworking.sendHelperPanel(player, this);
               }
           EOF
 
@@ -1659,6 +2153,12 @@ jobs:
                   if (this.pickupTicker >= 10) {
                       this.pickupTicker = 0;
                       tickPickupItems(world);
+                  }
+
+                  this.panelSyncTicker++;
+                  if (this.panelSyncTicker >= 10) {
+                      this.panelSyncTicker = 0;
+                      syncOpenPanels(world);
                   }
 
                   this.armorTicker++;
@@ -3180,6 +3680,377 @@ jobs:
               }
           EOF
 
+      - name: Block 24e - HelperEntity (GUI, Summary & Remote Settings)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              private int panelSyncTicker = 0;
+              private String lastGuiStatus = "";
+
+              private void syncOpenPanels(ServerWorld world) {
+                  for (ServerPlayerEntity player : world.getServer().getPlayerManager().getPlayerList()) {
+                      if (player.currentScreenHandler instanceof HelperScreenHandler handler && handler.isForEntity(this)) {
+                          HelperNetworking.sendHelperPanel(player, this);
+                      }
+                  }
+              }
+
+              private String getDimensionLabel() {
+                  String path = this.getEntityWorld().getRegistryKey().getValue().getPath();
+                  return switch (path) {
+                      case "overworld" -> "Обычный мир";
+                      case "the_nether" -> "Незер";
+                      case "the_end" -> "Энд";
+                      default -> path;
+                  };
+              }
+
+              public HelperNetworking.HelperSummary buildSummary(ServerPlayerEntity viewer) {
+                  List<ItemStack> preview = new ArrayList<>(7);
+                  preview.add(this.getMainHandStack().copy());
+                  for (int i = 0; i < this.storage.size() && preview.size() < 7; i++) {
+                      ItemStack st = this.storage.getStack(i);
+                      if (!st.isEmpty()) {
+                          preview.add(st.copy());
+                      }
+                  }
+                  int dist = this.getEntityWorld() == viewer.getEntityWorld()
+                          ? (int) Math.round(Math.sqrt(this.squaredDistanceTo(viewer)))
+                          : -1;
+                  BlockPos p = this.getBlockPos();
+                  return new HelperNetworking.HelperSummary(
+                          this.getUuid(),
+                          getHelperLabel(),
+                          this.getSkinId(),
+                          this.isSlimSkin(),
+                          this.isArmorHidden(),
+                          this.task.name(),
+                          this.task.getDisplayName(),
+                          this.getHealth(),
+                          this.getMaxHealth(),
+                          countUsedStorageSlots(),
+                          p.getX(), p.getY(), p.getZ(),
+                          getDimensionLabel(),
+                          dist,
+                          preview
+                  );
+              }
+
+              public HelperNetworking.HelperPanelSnapshot buildPanelSnapshot(ServerPlayerEntity viewer) {
+                  BlockPos p = this.getBlockPos();
+                  String areaText;
+                  if (hasArea()) {
+                      BlockPos a = this.areaPos1;
+                      BlockPos b = this.areaPos2;
+                      int dx = Math.abs(a.getX() - b.getX()) + 1;
+                      int dy = Math.abs(a.getY() - b.getY()) + 1;
+                      int dz = Math.abs(a.getZ() - b.getZ()) + 1;
+                      areaText = dx + "×" + dy + "×" + dz + " (" + ((long) dx * dy * dz) + " бл.)";
+                  } else if (this.areaPos1 != null) {
+                      areaText = "pos1 задан";
+                  } else if (this.areaPos2 != null) {
+                      areaText = "pos2 задан";
+                  } else {
+                      areaText = "не задана";
+                  }
+                  String depositText = this.depositPos != null
+                          ? (this.depositPos.getX() + " " + this.depositPos.getY() + " " + this.depositPos.getZ())
+                          : "не задан";
+                  return new HelperNetworking.HelperPanelSnapshot(
+                          this.getUuid(),
+                          getHelperLabel(),
+                          this.getSkinId(),
+                          this.isSlimSkin(),
+                          this.isArmorHidden(),
+                          this.task.name(),
+                          this.getHealth(),
+                          this.getMaxHealth(),
+                          countUsedStorageSlots(),
+                          p.getX(), p.getY(), p.getZ(),
+                          getDimensionLabel(),
+                          this.mineMode,
+                          this.mineRadius,
+                          this.tunnelWidth,
+                          this.tunnelHeight,
+                          this.tunnelLength,
+                          this.stairTargetY,
+                          this.autoTeleport,
+                          this.autoTorch,
+                          this.sealFluids,
+                          this.toolDurability,
+                          this.showAreaBorder,
+                          hasArea(),
+                          areaText,
+                          this.depositPos != null,
+                          depositText,
+                          this.mineFilter.size(),
+                          this.mineBlacklist.size(),
+                          this.buildShape,
+                          this.buildParam1,
+                          this.buildParam2,
+                          this.lastGuiStatus
+                  );
+              }
+
+              public void applySettingFromGui(ServerPlayerEntity player, String key, int value) {
+                  switch (key) {
+                      case "task" -> {
+                          HelperTask[] values = HelperTask.values();
+                          if (value >= 0 && value < values.length) {
+                              HelperTask chosen = values[value];
+                              if (chosen == HelperTask.FOLLOW) {
+                                  this.setFollowTarget(player.getUuid());
+                              }
+                              this.assignTask(chosen, this.getBlockPos());
+                              this.lastGuiStatus = "Задача: " + chosen.getDisplayName();
+                          }
+                      }
+                      case "tp" -> {
+                          ServerWorld targetWorld = player.getEntityWorld();
+                          if (this.getEntityWorld() == targetWorld) {
+                              this.requestTeleport(player.getX(), player.getY(), player.getZ());
+                              this.setHomePos(player.getBlockPos());
+                              this.lastGuiStatus = "Телепортирован к вам";
+                          } else {
+                              this.teleport(targetWorld, player.getX(), player.getY(), player.getZ(), Set.of(), player.getYaw(), 0.0f, false);
+                              HelperEntity moved = HelperNetworking.findHelperByUuid(targetWorld.getServer(), this.getUuid());
+                              if (moved != null) {
+                                  moved.setHomePos(player.getBlockPos());
+                                  moved.lastGuiStatus = "Телепортирован в ваш мир";
+                                  moved.openInventoryScreen(player, HelperScreenHandler.TAB_TASKS);
+                              }
+                          }
+                      }
+                      case "deposit_now" -> {
+                          if (this.depositPos == null) {
+                              this.lastGuiStatus = "Сначала укажите склад во вкладке «Настр.»";
+                          } else {
+                              this.startDepositNow();
+                              this.lastGuiStatus = "Идёт выгружать добычу на склад";
+                          }
+                      }
+                      case "wand" -> {
+                          com.helperbot.command.HelperWandManager.giveWand(player, this);
+                          this.lastGuiStatus = "Разметчик области выдан в инвентарь";
+                      }
+                      case "build_shape" -> {
+                          this.buildShape = switch (value) {
+                              case 1 -> "floor";
+                              case 2 -> "box";
+                              default -> "wall";
+                          };
+                          if ("box".equals(this.buildShape)) {
+                              this.buildParam1 = Math.max(3, Math.min(15, this.buildParam1));
+                              this.buildParam2 = this.buildParam1;
+                          }
+                          String shapeName = switch (this.buildShape) {
+                              case "floor" -> "Пол";
+                              case "box" -> "Коробка";
+                              default -> "Стена";
+                          };
+                          this.lastGuiStatus = "Фигура стройки: " + shapeName;
+                      }
+                      case "build_p1_delta" -> {
+                          if ("box".equals(this.buildShape)) {
+                              this.buildParam1 = Math.max(3, Math.min(15, this.buildParam1 + value));
+                              this.buildParam2 = this.buildParam1;
+                          } else {
+                              this.buildParam1 = Math.max(1, Math.min(20, this.buildParam1 + value));
+                          }
+                          this.lastGuiStatus = "Параметр 1: " + this.buildParam1;
+                      }
+                      case "build_p2_delta" -> {
+                          if ("box".equals(this.buildShape)) {
+                              this.buildParam1 = Math.max(3, Math.min(15, this.buildParam1 + value));
+                              this.buildParam2 = this.buildParam1;
+                          } else if ("floor".equals(this.buildShape)) {
+                              this.buildParam2 = Math.max(1, Math.min(20, this.buildParam2 + value));
+                          } else {
+                              this.buildParam2 = Math.max(1, Math.min(15, this.buildParam2 + value));
+                          }
+                          this.lastGuiStatus = "Параметр 2: " + this.buildParam2;
+                      }
+                      case "build_start" -> {
+                          this.setHomePos(this.getBlockPos());
+                          this.configureBuild(this.buildShape, this.buildParam1, this.buildParam2, player.getHorizontalFacing());
+                          this.assignTask(HelperTask.BUILD, this.getBlockPos());
+                          this.lastGuiStatus = "Стройка запущена!";
+                      }
+                      case "mine_mode" -> {
+                          switch (value) {
+                              case 1 -> {
+                                  this.setMineModeTunnel(this.tunnelWidth, this.tunnelHeight, this.tunnelLength, player.getHorizontalFacing());
+                                  this.lastGuiStatus = "Режим: Туннель " + this.tunnelWidth + "×" + this.tunnelHeight;
+                              }
+                              case 2 -> {
+                                  this.setMineModeStair(this.stairTargetY, player.getHorizontalFacing());
+                                  this.lastGuiStatus = "Режим: Лестница до Y=" + this.stairTargetY;
+                              }
+                              case 3 -> {
+                                  this.setMineModeVein();
+                                  this.lastGuiStatus = "Режим: Жилы целиком";
+                              }
+                              default -> {
+                                  this.setMineModeQuarry();
+                                  this.lastGuiStatus = "Режим: Карьер (сверху вниз)";
+                              }
+                          }
+                      }
+                      case "mine_radius_delta" -> {
+                          this.setMineRadius(this.mineRadius + value);
+                          this.lastGuiStatus = "Радиус копки: " + this.mineRadius;
+                      }
+                      case "tunnel_size" -> {
+                          int w = switch (value) {
+                              case 1 -> 2;
+                              case 2 -> 3;
+                              default -> 1;
+                          };
+                          int h = w == 3 ? 3 : 2;
+                          this.setMineModeTunnel(w, h, this.tunnelLength, player.getHorizontalFacing());
+                          this.lastGuiStatus = "Туннель: " + w + "×" + h;
+                      }
+                      case "tunnel_len_delta" -> {
+                          this.tunnelLength = Math.max(1, Math.min(128, this.tunnelLength + value));
+                          this.lastGuiStatus = "Длина туннеля: " + this.tunnelLength;
+                      }
+                      case "stair_y_delta" -> {
+                          this.stairTargetY = Math.max(-63, Math.min(319, this.stairTargetY + value));
+                          this.lastGuiStatus = "Цель лестницы: Y=" + this.stairTargetY;
+                      }
+                      case "toggle_autotorch" -> {
+                          this.setAutoTorch(!this.autoTorch);
+                          this.lastGuiStatus = "Авто-факелы: " + (this.autoTorch ? "ВКЛ" : "ВЫКЛ");
+                      }
+                      case "toggle_sealfluids" -> {
+                          this.setSealFluids(!this.sealFluids);
+                          this.lastGuiStatus = "Затыкать жидкости: " + (this.sealFluids ? "ВКЛ" : "ВЫКЛ");
+                      }
+                      case "toggle_durability" -> {
+                          this.setToolDurability(!this.toolDurability);
+                          this.lastGuiStatus = "Защита прочности: " + (this.toolDurability ? "ВКЛ" : "ВЫКЛ");
+                      }
+                      case "toggle_autotp" -> {
+                          this.setAutoTeleport(!this.autoTeleport);
+                          this.lastGuiStatus = "Авто-телепорт: " + (this.autoTeleport ? "ВКЛ" : "ВЫКЛ");
+                      }
+                      case "toggle_armor" -> {
+                          this.setArmorHidden(!this.isArmorHidden());
+                          HelperNetworking.syncSkinToTracking(this);
+                          HelperNetworking.syncSkinToPlayer(this, player);
+                          this.lastGuiStatus = "Броня: " + (this.isArmorHidden() ? "СКРЫТА" : "ВИДНА");
+                      }
+                      case "toggle_border" -> {
+                          this.setShowAreaBorder(!this.showAreaBorder);
+                          this.lastGuiStatus = "Подсветка границ: " + (this.showAreaBorder ? "ВКЛ" : "ВЫКЛ");
+                      }
+                      case "area_pos1" -> {
+                          this.setAreaPos1(player.getBlockPos());
+                          BlockPos a = player.getBlockPos();
+                          this.lastGuiStatus = "pos1 = " + a.getX() + " " + a.getY() + " " + a.getZ();
+                      }
+                      case "area_pos2" -> {
+                          this.setAreaPos2(player.getBlockPos());
+                          BlockPos b = player.getBlockPos();
+                          this.lastGuiStatus = "pos2 = " + b.getX() + " " + b.getY() + " " + b.getZ();
+                      }
+                      case "area_clear" -> {
+                          this.clearArea();
+                          this.lastGuiStatus = "Область сброшена";
+                      }
+                      case "deposit_set" -> {
+                          ServerWorld pw = player.getEntityWorld();
+                          BlockPos origin = player.getBlockPos();
+                          BlockPos found = null;
+                          double bestDistSq = Double.MAX_VALUE;
+                          for (int dx = -5; dx <= 5; dx++) {
+                              for (int dy = -2; dy <= 2; dy++) {
+                                  for (int dz = -5; dz <= 5; dz++) {
+                                      BlockPos cand = origin.add(dx, dy, dz);
+                                      if (pw.getBlockEntity(cand) instanceof Inventory) {
+                                          double d = cand.getSquaredDistance(origin);
+                                          if (d < bestDistSq) {
+                                              bestDistSq = d;
+                                              found = cand;
+                                          }
+                                      }
+                                  }
+                              }
+                          }
+                          if (found != null) {
+                              this.setDepositPos(found);
+                              this.lastGuiStatus = "Склад: " + found.getX() + " " + found.getY() + " " + found.getZ();
+                          } else {
+                              this.lastGuiStatus = "Рядом нет сундука/бочки (≤5 бл.)";
+                          }
+                      }
+                      case "deposit_clear" -> {
+                          this.clearDepositPos();
+                          this.lastGuiStatus = "Склад сброшен";
+                      }
+                      case "wl_add_hand" -> {
+                          ItemStack hand = player.getMainHandStack();
+                          if (!hand.isEmpty() && hand.getItem() instanceof BlockItem blockItem) {
+                              this.addMineBlock(blockItem.getBlock());
+                              this.lastGuiStatus = "+ БС: " + Registries.BLOCK.getId(blockItem.getBlock()).getPath();
+                          } else {
+                              this.lastGuiStatus = "Возьмите блок в основную руку!";
+                          }
+                      }
+                      case "wl_clear" -> {
+                          this.clearMineFilter();
+                          this.lastGuiStatus = "Белый список очищен";
+                      }
+                      case "bl_add_hand" -> {
+                          ItemStack hand = player.getMainHandStack();
+                          if (!hand.isEmpty() && hand.getItem() instanceof BlockItem blockItem) {
+                              this.addMineBlacklistBlock(blockItem.getBlock());
+                              this.lastGuiStatus = "+ ЧС: " + Registries.BLOCK.getId(blockItem.getBlock()).getPath();
+                          } else {
+                              this.lastGuiStatus = "Возьмите блок в основную руку!";
+                          }
+                      }
+                      case "bl_clear" -> {
+                          this.clearMineBlacklist();
+                          this.lastGuiStatus = "Чёрный список очищен";
+                      }
+                      case "skin_step" -> {
+                          List<HelperSkinRegistry.SkinEntry> all = new ArrayList<>();
+                          all.add(HelperSkinRegistry.DEFAULT_ENTRY);
+                          all.addAll(HelperSkinRegistry.getAll());
+                          int idx = 0;
+                          for (int i = 0; i < all.size(); i++) {
+                              if (all.get(i).id().equalsIgnoreCase(this.getSkinId())) {
+                                  idx = i;
+                                  break;
+                              }
+                          }
+                          int step = value < 0 ? -1 : 1;
+                          HelperSkinRegistry.SkinEntry chosen = all.get((idx + step + all.size()) % all.size());
+                          this.setSkin(chosen.id(), chosen.slim());
+                          HelperNetworking.syncSkinToTracking(this);
+                          HelperNetworking.syncSkinToPlayer(this, player);
+                          this.lastGuiStatus = "Скин: " + chosen.name();
+                      }
+                      case "toggle_slim" -> {
+                          this.setSkin(this.getSkinId(), !this.isSlimSkin());
+                          HelperNetworking.syncSkinToTracking(this);
+                          HelperNetworking.syncSkinToPlayer(this, player);
+                          this.lastGuiStatus = "Модель: " + (this.isSlimSkin() ? "Slim (3px)" : "Wide (4px)");
+                      }
+                      case "remove" -> {
+                          String name = getHelperLabel();
+                          this.discard();
+                          player.sendMessage(Text.literal("§cПомощник '§e" + name + "§c' удалён."), false);
+                      }
+                      default -> {
+                      }
+                  }
+              }
+          EOF
+
       - name: Block 25 - HelperEntity (Save/Load Data)
         shell: bash
         run: |
@@ -3418,6 +4289,8 @@ jobs:
                                   .executes(ctx -> openSpawnMenu(ctx.getSource())))
                           .then(CommandManager.literal("gui")
                                   .executes(ctx -> openSpawnMenu(ctx.getSource())))
+                          .then(CommandManager.literal("panel")
+                                  .executes(ctx -> openHelpersListPanel(ctx.getSource())))
                           .then(CommandManager.literal("skins")
                                   .executes(ctx -> listSkins(ctx.getSource())))
                           .then(CommandManager.literal("spawn")
@@ -3684,6 +4557,20 @@ jobs:
                   return 1;
               }
 
+              private static int openHelpersListPanel(ServerCommandSource source) {
+                  ServerPlayerEntity player = source.getPlayer();
+                  if (player == null) {
+                      source.sendError(Text.literal("Эту команду может вызывать только игрок."));
+                      return 0;
+                  }
+                  if (!ServerPlayNetworking.canSend(player, HelperNetworking.HelperListS2CPayload.ID)) {
+                      source.sendError(Text.literal("Клиент не поддерживает меню списка помощников. Используйте /helper list"));
+                      return 0;
+                  }
+                  HelperNetworking.sendHelperList(player);
+                  return 1;
+              }
+
               private static int listSkins(ServerCommandSource source) {
                   List<HelperSkinRegistry.SkinEntry> skins = HelperSkinRegistry.getAll();
                   if (skins.isEmpty()) {
@@ -3695,7 +4582,7 @@ jobs:
                       String model = s.slim() ? "slim" : "wide";
                       source.sendFeedback(() -> Text.literal("§e" + s.name() + " §7(" + model + ")"), false);
                   }
-                  source.sendFeedback(() -> Text.literal("§7Подсказка: нажмите §fH§7 или введите §f/helper spawn§7 для меню выбора скина."), false);
+                  source.sendFeedback(() -> Text.literal("§7Подсказка: §fH§7 — меню призыва, §fJ§7 — список всех помощников и их инвентарей."), false);
                   return 1;
               }
 
@@ -4698,13 +5585,34 @@ jobs:
           import net.minecraft.client.option.KeyBinding;
           import net.minecraft.client.util.InputUtil;
           import net.minecraft.util.Identifier;
+          import org.jetbrains.annotations.Nullable;
           import org.lwjgl.glfw.GLFW;
+
+          import java.util.List;
 
           public class HelperBotClient implements ClientModInitializer {
               private static final KeyBinding.Category HELPER_CATEGORY =
                       KeyBinding.Category.create(Identifier.of(HelperBotMod.MOD_ID, "main"));
 
               private static KeyBinding openSpawnMenuKey;
+              private static KeyBinding openHelpersListKey;
+
+              private static volatile List<HelperNetworking.HelperSummary> lastHelperList = List.of();
+              @Nullable
+              private static volatile HelperNetworking.HelperPanelSnapshot lastPanelSnapshot = null;
+
+              public static List<HelperNetworking.HelperSummary> getLastHelperList() {
+                  return lastHelperList;
+              }
+
+              @Nullable
+              public static HelperNetworking.HelperPanelSnapshot getLastPanelSnapshot() {
+                  return lastPanelSnapshot;
+              }
+
+              public static void requestHelpersList() {
+                  ClientPlayNetworking.send(new HelperNetworking.RequestHelperListC2SPayload());
+              }
 
               @Override
               @SuppressWarnings("deprecation")
@@ -4719,10 +5627,22 @@ jobs:
                           HELPER_CATEGORY
                   ));
 
+                  openHelpersListKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                          "key.helperbot.helpers_menu",
+                          InputUtil.Type.KEYSYM,
+                          GLFW.GLFW_KEY_J,
+                          HELPER_CATEGORY
+                  ));
+
                   ClientTickEvents.END_CLIENT_TICK.register(client -> {
                       while (openSpawnMenuKey.wasPressed()) {
                           if (client.player != null && client.currentScreen == null) {
                               client.setScreen(new HelperSpawnScreen());
+                          }
+                      }
+                      while (openHelpersListKey.wasPressed()) {
+                          if (client.player != null && client.currentScreen == null) {
+                              requestHelpersList();
                           }
                       }
                   });
@@ -4748,7 +5668,39 @@ jobs:
                           })
                   );
 
-                  ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> HelperEntityRenderer.clearClientSkins());
+                  ClientPlayNetworking.registerGlobalReceiver(
+                          HelperNetworking.HelperListS2CPayload.ID,
+                          (payload, context) -> context.client().execute(() -> {
+                              lastHelperList = payload.helpers();
+                              if (context.client().player == null) {
+                                  return;
+                              }
+                              if (context.client().currentScreen instanceof HelperListScreen listScreen) {
+                                  listScreen.updateHelpers(payload.helpers());
+                              } else {
+                                  if (context.client().currentScreen instanceof HelperScreen) {
+                                      context.client().player.closeHandledScreen();
+                                  }
+                                  context.client().setScreen(new HelperListScreen(payload.helpers()));
+                              }
+                          })
+                  );
+
+                  ClientPlayNetworking.registerGlobalReceiver(
+                          HelperNetworking.SyncHelperPanelS2CPayload.ID,
+                          (payload, context) -> context.client().execute(() -> {
+                              lastPanelSnapshot = payload.snapshot();
+                              if (context.client().currentScreen instanceof HelperScreen helperScreen) {
+                                  helperScreen.applyPanelSnapshot(payload.snapshot());
+                              }
+                          })
+                  );
+
+                  ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+                      HelperEntityRenderer.clearClientSkins();
+                      lastHelperList = List.of();
+                      lastPanelSnapshot = null;
+                  });
               }
           }
           EOF
@@ -4832,7 +5784,12 @@ jobs:
                   this.guiX = (this.width - GUI_WIDTH) / 2;
                   this.guiY = (this.height - GUI_HEIGHT) / 2;
 
-                  this.addDrawableChild(ButtonWidget.builder(Text.literal("X"), b -> this.close())
+                  this.addDrawableChild(ButtonWidget.builder(Text.literal("← Список"), b -> HelperBotClient.requestHelpersList())
+                          .dimensions(this.guiX + GUI_WIDTH - 80, this.guiY + 6, 55, 16)
+                          .tooltip(Tooltip.of(Text.literal("Открыть список призванных помощников (J)")))
+                          .build());
+
+                  this.addDrawableChild(ButtonWidget.builder(Text.literal("×"), b -> this.close())
                           .dimensions(this.guiX + GUI_WIDTH - 22, this.guiY + 6, 16, 16)
                           .build());
 
@@ -4864,11 +5821,11 @@ jobs:
                       refreshWidgets();
                   }).dimensions(this.guiX + 51, this.guiY + 172, 71, 18).build());
 
-                  this.spawnButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("Призвать"), b -> submitSpawn())
+                  this.spawnButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("§aПризвать"), b -> submitSpawn())
                           .dimensions(this.guiX + 10, this.guiY + 195, 112, 20).build());
 
                   int gridStartX = this.guiX + 134;
-                  int gridStartY = this.guiY + 34;
+                  int gridStartY = this.guiY + 38;
                   for (int i = 0; i < CARDS_PER_PAGE; i++) {
                       final int slot = i;
                       int col = i % CARDS_COLS;
@@ -5003,7 +5960,7 @@ jobs:
               }
 
               private Text getModelButtonText() {
-                  return Text.literal(this.selectedSlim ? "Slim (3px)" : "Wide (4px)");
+                  return Text.literal(this.selectedSlim ? "§bSlim (3px)" : "§fWide (4px)");
               }
 
               private void refreshWidgets() {
@@ -5041,21 +5998,21 @@ jobs:
                   int gx = this.guiX;
                   int gy = this.guiY;
 
-                  context.fill(gx - 1, gy - 1, gx + GUI_WIDTH + 1, gy + GUI_HEIGHT + 1, 0xFF000000);
-                  context.fill(gx, gy, gx + GUI_WIDTH, gy + GUI_HEIGHT, 0xFFC6C6C6);
-                  context.fill(gx, gy, gx + GUI_WIDTH - 1, gy + 2, 0xFFFFFFFF);
-                  context.fill(gx, gy, gx + 2, gy + GUI_HEIGHT - 1, 0xFFFFFFFF);
-                  context.fill(gx + 1, gy + GUI_HEIGHT - 2, gx + GUI_WIDTH, gy + GUI_HEIGHT, 0xFF555555);
-                  context.fill(gx + GUI_WIDTH - 2, gy + 1, gx + GUI_WIDTH, gy + GUI_HEIGHT, 0xFF555555);
+                  context.fill(gx - 2, gy - 2, gx + GUI_WIDTH + 2, gy + GUI_HEIGHT + 2, 0xFF0E1015);
+                  context.fill(gx - 1, gy - 1, gx + GUI_WIDTH + 1, gy + GUI_HEIGHT + 1, 0xFF4A5570);
+                  context.fill(gx, gy, gx + GUI_WIDTH, gy + GUI_HEIGHT, 0xFF1C1F27);
+
+                  context.fill(gx, gy, gx + GUI_WIDTH, gy + 26, 0xFF242936);
+                  context.fill(gx, gy + 26, gx + GUI_WIDTH, gy + 27, 0xFF353C4D);
 
                   int px = gx + 10;
-                  int py = gy + 26;
+                  int py = gy + 32;
                   int pw = 112;
-                  int ph = 112;
-                  context.fill(px - 1, py - 1, px + pw + 1, py + ph + 1, 0xFF373737);
-                  context.fill(px, py, px + pw, py + ph, 0xFF202028);
+                  int ph = 104;
+                  context.fill(px - 1, py - 1, px + pw + 1, py + ph + 1, 0xFF353C4D);
+                  context.fill(px, py, px + pw, py + ph, 0xFF14171F);
 
-                  context.fill(gx + 127, gy + 26, gx + 128, gy + GUI_HEIGHT - 10, 0xFF8B8B8B);
+                  context.fill(gx + 127, gy + 32, gx + 128, gy + GUI_HEIGHT - 10, 0xFF353C4D);
               }
           EOF
 
@@ -5069,17 +6026,17 @@ jobs:
               public void render(DrawContext context, int mouseX, int mouseY, float deltaTicks) {
                   super.render(context, mouseX, mouseY, deltaTicks);
 
-                  context.drawText(this.textRenderer, this.title, this.guiX + 10, this.guiY + 10, 0xFF404040, false);
-                  context.drawText(this.textRenderer, "Имя:", this.guiX + 10, this.guiY + 140, 0xFF404040, false);
+                  context.drawText(this.textRenderer, trimToWidth(this.title.getString(), 240), this.guiX + 10, this.guiY + 10, 0xFFFFFFFF, true);
+                  context.drawText(this.textRenderer, "Имя:", this.guiX + 10, this.guiY + 140, 0xFFB0BACF, false);
 
                   HelperSkinRegistry.SkinEntry selected = getSelectedEntry();
-                  drawFullBodyPreview(context, selected.texture(), this.selectedSlim, this.guiX + 66, this.guiY + 32, 3);
+                  drawFullBodyPreview(context, selected.texture(), this.selectedSlim, this.guiX + 66, this.guiY + 36, 3);
                   String previewName = trimToWidth(selected.name(), 106);
                   int previewNameW = this.textRenderer.getWidth(previewName);
-                  context.drawText(this.textRenderer, previewName, this.guiX + 66 - previewNameW / 2, this.guiY + 126, 0xFFFFFFFF, true);
+                  context.drawText(this.textRenderer, previewName, this.guiX + 66 - previewNameW / 2, this.guiY + 124, 0xFFFFFFFF, true);
 
                   String gridTitle = "Скины (" + HelperSkinRegistry.getAll().size() + " + Стив):";
-                  context.drawText(this.textRenderer, gridTitle, this.guiX + 134, this.guiY + 23, 0xFF404040, false);
+                  context.drawText(this.textRenderer, gridTitle, this.guiX + 134, this.guiY + 29, 0xFFD6DEEF, false);
 
                   for (int i = 0; i < CARDS_PER_PAGE; i++) {
                       int idx = this.page * CARDS_PER_PAGE + i;
@@ -5093,8 +6050,8 @@ jobs:
                       boolean isSelected = entry.id().equalsIgnoreCase(this.selectedSkinId);
                       boolean isHovered = btn.isHovered();
 
-                      int bg = isSelected ? 0xFF3E6345 : (isHovered ? 0xFF565666 : 0xFF3A3A44);
-                      int border = isSelected ? 0xFF55FF55 : (isHovered ? 0xFFFFFFFF : 0xFF1F1F24);
+                      int bg = isSelected ? 0xFF284735 : (isHovered ? 0xFF353D50 : 0xFF232834);
+                      int border = isSelected ? 0xFF55E68B : (isHovered ? 0xFF9FB4E0 : 0xFF353C4D);
                       context.fill(bx, by, bx + CARD_SIZE, by + CARD_SIZE, border);
                       context.fill(bx + 1, by + 1, bx + CARD_SIZE - 1, by + CARD_SIZE - 1, bg);
 
@@ -5104,15 +6061,15 @@ jobs:
 
                       String label = trimToWidth(entry.name(), CARD_SIZE - 4);
                       int lw = this.textRenderer.getWidth(label);
-                      context.drawText(this.textRenderer, label, bx + (CARD_SIZE - lw) / 2, by + 31, isSelected ? 0xFFFFFF88 : 0xFFFFFFFF, false);
+                      context.drawText(this.textRenderer, label, bx + (CARD_SIZE - lw) / 2, by + 31, isSelected ? 0xFF98FFB8 : 0xFFE2E8F5, false);
                   }
 
                   String pageStr = (this.page + 1) + " / " + getTotalPages();
                   int pageW = this.textRenderer.getWidth(pageStr);
-                  context.drawText(this.textRenderer, pageStr, this.guiX + 134 + 97 - pageW / 2, this.guiY + 201, 0xFF404040, false);
+                  context.drawText(this.textRenderer, pageStr, this.guiX + 134 + 97 - pageW / 2, this.guiY + 201, 0xFFD6DEEF, false);
 
                   if (HelperSkinRegistry.getAll().isEmpty()) {
-                      context.drawText(this.textRenderer, "Папка skins/ пуста", this.guiX + 134, this.guiY + 178, 0xFFAA2222, false);
+                      context.drawText(this.textRenderer, "Папка skins/ пуста", this.guiX + 134, this.guiY + 180, 0xFFFF6E6E, false);
                   }
               }
           EOF
@@ -5289,6 +6246,1107 @@ jobs:
 
                   super.render(context, mouseX, mouseY, deltaTicks);
                   this.drawMouseoverTooltip(context, mouseX, mouseY);
+              }
+          }
+          EOF
+      - name: Block 44a - HelperScreen (1/2)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/client/HelperScreen.java
+          package com.helperbot.client;
+
+          import com.helperbot.entity.HelperTask;
+          import com.helperbot.network.HelperNetworking;
+          import com.helperbot.screen.HelperScreenHandler;
+          import com.helperbot.skin.HelperSkinRegistry;
+          import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+          import net.minecraft.client.gl.RenderPipelines;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.ingame.HandledScreen;
+          import net.minecraft.client.gui.tooltip.Tooltip;
+          import net.minecraft.client.gui.widget.ButtonWidget;
+          import net.minecraft.entity.player.PlayerInventory;
+          import net.minecraft.screen.slot.Slot;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.Identifier;
+          import org.jetbrains.annotations.Nullable;
+
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class HelperScreen extends HandledScreen<HelperScreenHandler> {
+              private static final String[] EQUIP_HINTS = {"Ш", "Н", "П", "Б", "Р", "Л"};
+              private static final String[] TAB_LABELS = {"Инв.", "Задачи", "Копка", "Настр."};
+
+              private static final int BG_OUTER = 0xFF0E1015;
+              private static final int BG_MAIN = 0xFF1C1F27;
+              private static final int BG_HEADER = 0xFF242936;
+              private static final int BG_CARD = 0xFF222631;
+              private static final int BORDER_SUBTLE = 0xFF353C4D;
+              private static final int BORDER_HIGHLIGHT = 0xFF4A5570;
+
+              private final ButtonWidget[] tabButtons = new ButtonWidget[HelperScreenHandler.TOTAL_TABS];
+              private final List<ButtonWidget> invWidgets = new ArrayList<>();
+              private final List<ButtonWidget> taskWidgets = new ArrayList<>();
+              private final List<ButtonWidget> miningWidgets = new ArrayList<>();
+              private final List<ButtonWidget> settingsWidgets = new ArrayList<>();
+
+              @Nullable
+              private HelperNetworking.HelperPanelSnapshot panel;
+              private boolean confirmRemove = false;
+
+              private ButtonWidget prevPageButton;
+              private ButtonWidget nextPageButton;
+              private ButtonWidget armorToggleTopButton;
+
+              private final ButtonWidget[] taskModeButtons = new ButtonWidget[HelperTask.values().length];
+              private ButtonWidget buildWallButton;
+              private ButtonWidget buildFloorButton;
+              private ButtonWidget buildBoxButton;
+              private ButtonWidget buildP2MinusButton;
+              private ButtonWidget buildP2PlusButton;
+
+              private ButtonWidget modeQuarryButton;
+              private ButtonWidget modeTunnelButton;
+              private ButtonWidget modeStairButton;
+              private ButtonWidget modeVeinButton;
+              private ButtonWidget tunnel1x2Button;
+              private ButtonWidget tunnel2x2Button;
+              private ButtonWidget tunnel3x3Button;
+              private ButtonWidget autoTorchButton;
+              private ButtonWidget sealFluidsButton;
+              private ButtonWidget durabilityButton;
+
+              private ButtonWidget autoTpButton;
+              private ButtonWidget armorHideButton;
+              private ButtonWidget borderToggleButton;
+              private ButtonWidget slimToggleButton;
+              private ButtonWidget removeButton;
+
+              public HelperScreen(HelperScreenHandler handler, PlayerInventory inventory, Text title) {
+                  super(handler, inventory, title);
+                  this.backgroundWidth = 286;
+                  this.backgroundHeight = 254;
+                  this.titleX = 34;
+                  this.titleY = 7;
+                  this.playerInventoryTitleX = 46;
+                  this.playerInventoryTitleY = 162;
+
+                  HelperNetworking.HelperPanelSnapshot cached = HelperBotClient.getLastPanelSnapshot();
+                  if (cached != null && cached.name().equals(title.getString())) {
+                      this.panel = cached;
+                  }
+              }
+
+              public void applyPanelSnapshot(HelperNetworking.HelperPanelSnapshot snapshot) {
+                  this.panel = snapshot;
+                  refreshUi();
+              }
+
+              private void clickHandlerButton(int id) {
+                  if (this.client != null && this.client.interactionManager != null) {
+                      this.client.interactionManager.clickButton(this.handler.syncId, id);
+                  }
+              }
+
+              private void sendSetting(String key, int value) {
+                  if (this.panel == null) {
+                      return;
+                  }
+                  if (!"remove".equals(key)) {
+                      this.confirmRemove = false;
+                  }
+                  ClientPlayNetworking.send(new HelperNetworking.UpdateHelperSettingC2SPayload(this.panel.uuid(), key, value));
+              }
+
+              @Override
+              protected void init() {
+                  super.init();
+                  this.invWidgets.clear();
+                  this.taskWidgets.clear();
+                  this.miningWidgets.clear();
+                  this.settingsWidgets.clear();
+                  this.confirmRemove = false;
+
+                  this.addDrawableChild(ButtonWidget.builder(Text.literal("← Список"), b -> HelperBotClient.requestHelpersList())
+                          .dimensions(this.x + 204, this.y + 8, 54, 16)
+                          .tooltip(Tooltip.of(Text.literal("Открыть список всех призванных помощников (J)")))
+                          .build());
+
+                  this.addDrawableChild(ButtonWidget.builder(Text.literal("×"), b -> this.close())
+                          .dimensions(this.x + 262, this.y + 8, 16, 16)
+                          .build());
+
+                  for (int i = 0; i < HelperScreenHandler.TOTAL_TABS; i++) {
+                      final int tabIdx = i;
+                      this.tabButtons[i] = this.addDrawableChild(ButtonWidget.builder(
+                              Text.literal(TAB_LABELS[i]),
+                              b -> {
+                                  this.confirmRemove = false;
+                                  clickHandlerButton(10 + tabIdx);
+                              }
+                      ).dimensions(this.x + 8 + i * 68, this.y + 30, 66, 15).build());
+                  }
+
+                  initInventoryTab();
+                  initTasksTab();
+                  initMiningTab();
+                  initSettingsTab();
+                  refreshUi();
+              }
+
+              private void initInventoryTab() {
+                  this.prevPageButton = addTabWidget(this.invWidgets, ButtonWidget.builder(
+                          Text.literal("< Стр.1"),
+                          b -> clickHandlerButton(0)
+                  ).dimensions(this.x + 37, this.y + 142, 44, 15).build());
+
+                  this.nextPageButton = addTabWidget(this.invWidgets, ButtonWidget.builder(
+                          Text.literal("Стр.2 >"),
+                          b -> clickHandlerButton(1)
+                  ).dimensions(this.x + 171, this.y + 142, 44, 15).build());
+
+                  this.armorToggleTopButton = addTabWidget(this.invWidgets, ButtonWidget.builder(
+                          Text.literal("Бр: ВКЛ"),
+                          b -> clickHandlerButton(2)
+                  ).dimensions(this.x + 222, this.y + 128, 56, 15)
+                          .tooltip(Tooltip.of(Text.literal("Показать или скрыть броню на модели")))
+                          .build());
+              }
+
+              private void initTasksTab() {
+                  HelperTask[] tasks = HelperTask.values();
+                  String[] labels = {"Ожидание", "Следовать", "Прогрузка", "Бой", "Копка", "Стройка"};
+                  for (int i = 0; i < tasks.length; i++) {
+                      final int taskOrdinal = i;
+                      int col = i % 3;
+                      int row = i / 3;
+                      this.taskModeButtons[i] = addTabWidget(this.taskWidgets, ButtonWidget.builder(
+                              Text.literal(labels[i]),
+                              b -> sendSetting("task", taskOrdinal)
+                      ).dimensions(this.x + 14 + col * 88, this.y + 64 + row * 21, 84, 18)
+                              .tooltip(Tooltip.of(Text.literal(tasks[i].getDisplayName())))
+                              .build());
+                  }
+
+                  addTabWidget(this.taskWidgets, ButtonWidget.builder(
+                          Text.literal("ТП ко мне"),
+                          b -> sendSetting("tp", 0)
+                  ).dimensions(this.x + 14, this.y + 132, 84, 17).build());
+
+                  addTabWidget(this.taskWidgets, ButtonWidget.builder(
+                          Text.literal("На склад"),
+                          b -> sendSetting("deposit_now", 0)
+                  ).dimensions(this.x + 102, this.y + 132, 84, 17).build());
+
+                  addTabWidget(this.taskWidgets, ButtonWidget.builder(
+                          Text.literal("Разметчик"),
+                          b -> sendSetting("wand", 0)
+                  ).dimensions(this.x + 190, this.y + 132, 84, 17)
+                          .tooltip(Tooltip.of(Text.literal("Выдать палку для выделения области (ЛКМ=pos1, ПКМ=pos2)")))
+                          .build());
+
+                  this.buildWallButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(
+                          Text.literal("Стена"),
+                          b -> sendSetting("build_shape", 0)
+                  ).dimensions(this.x + 14, this.y + 174, 84, 17).build());
+
+                  this.buildFloorButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(
+                          Text.literal("Пол"),
+                          b -> sendSetting("build_shape", 1)
+                  ).dimensions(this.x + 102, this.y + 174, 84, 17).build());
+
+                  this.buildBoxButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(
+                          Text.literal("Коробка"),
+                          b -> sendSetting("build_shape", 2)
+                  ).dimensions(this.x + 190, this.y + 174, 84, 17).build());
+
+                  addTabWidget(this.taskWidgets, ButtonWidget.builder(Text.literal("-"), b -> sendSetting("build_p1_delta", -1))
+                          .dimensions(this.x + 14, this.y + 196, 20, 17).build());
+                  addTabWidget(this.taskWidgets, ButtonWidget.builder(Text.literal("+"), b -> sendSetting("build_p1_delta", 1))
+                          .dimensions(this.x + 86, this.y + 196, 20, 17).build());
+
+                  this.buildP2MinusButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(Text.literal("-"), b -> sendSetting("build_p2_delta", -1))
+                          .dimensions(this.x + 114, this.y + 196, 20, 17).build());
+                  this.buildP2PlusButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(Text.literal("+"), b -> sendSetting("build_p2_delta", 1))
+                          .dimensions(this.x + 186, this.y + 196, 20, 17).build());
+
+                  addTabWidget(this.taskWidgets, ButtonWidget.builder(Text.literal("§aНачать"), b -> sendSetting("build_start", 0))
+                          .dimensions(this.x + 214, this.y + 196, 60, 17).build());
+              }
+
+              private void initMiningTab() {
+                  this.modeQuarryButton = addTabWidget(this.miningWidgets, ButtonWidget.builder(
+                          Text.literal("Карьер"),
+                          b -> sendSetting("mine_mode", 0)
+                  ).dimensions(this.x + 14, this.y + 64, 62, 18).build());
+
+                  this.modeTunnelButton = addTabWidget(this.miningWidgets, ButtonWidget.builder(
+                          Text.literal("Туннель"),
+                          b -> sendSetting("mine_mode", 1)
+                  ).dimensions(this.x + 79, this.y + 64, 62, 18).build());
+
+                  this.modeStairButton = addTabWidget(this.miningWidgets, ButtonWidget.builder(
+                          Text.literal("Лестница"),
+                          b -> sendSetting("mine_mode", 2)
+                  ).dimensions(this.x + 144, this.y + 64, 62, 18).build());
+
+                  this.modeVeinButton = addTabWidget(this.miningWidgets, ButtonWidget.builder(
+                          Text.literal("Жилы"),
+                          b -> sendSetting("mine_mode", 3)
+                  ).dimensions(this.x + 209, this.y + 64, 62, 18).build());
+
+                  addTabWidget(this.miningWidgets, ButtonWidget.builder(Text.literal("-"), b -> sendSetting("mine_radius_delta", -1))
+                          .dimensions(this.x + 76, this.y + 112, 20, 16).build());
+                  addTabWidget(this.miningWidgets, ButtonWidget.builder(Text.literal("+"), b -> sendSetting("mine_radius_delta", 1))
+                          .dimensions(this.x + 124, this.y + 112, 20, 16).build());
+
+                  addTabWidget(this.miningWidgets, ButtonWidget.builder(Text.literal("-10"), b -> sendSetting("stair_y_delta", -10))
+                          .dimensions(this.x + 196, this.y + 112, 24, 16).build());
+                  addTabWidget(this.miningWidgets, ButtonWidget.builder(Text.literal("+10"), b -> sendSetting("stair_y_delta", 10))
+                          .dimensions(this.x + 248, this.y + 112, 24, 16).build());
+
+                  this.tunnel1x2Button = addTabWidget(this.miningWidgets, ButtonWidget.builder(Text.literal("1×2"), b -> sendSetting("tunnel_size", 0))
+                          .dimensions(this.x + 14, this.y + 136, 38, 16).build());
+                  this.tunnel2x2Button = addTabWidget(this.miningWidgets, ButtonWidget.builder(Text.literal("2×2"), b -> sendSetting("tunnel_size", 1))
+                          .dimensions(this.x + 55, this.y + 136, 38, 16).build());
+                  this.tunnel3x3Button = addTabWidget(this.miningWidgets, ButtonWidget.builder(Text.literal("3×3"), b -> sendSetting("tunnel_size", 2))
+                          .dimensions(this.x + 96, this.y + 136, 38, 16).build());
+
+                  addTabWidget(this.miningWidgets, ButtonWidget.builder(Text.literal("-8"), b -> sendSetting("tunnel_len_delta", -8))
+                          .dimensions(this.x + 188, this.y + 136, 24, 16).build());
+                  addTabWidget(this.miningWidgets, ButtonWidget.builder(Text.literal("+8"), b -> sendSetting("tunnel_len_delta", 8))
+                          .dimensions(this.x + 248, this.y + 136, 24, 16).build());
+
+                  this.autoTorchButton = addTabWidget(this.miningWidgets, ButtonWidget.builder(
+                          Text.literal("Факелы"),
+                          b -> sendSetting("toggle_autotorch", 0)
+                  ).dimensions(this.x + 14, this.y + 184, 126, 18).build());
+
+                  this.sealFluidsButton = addTabWidget(this.miningWidgets, ButtonWidget.builder(
+                          Text.literal("Жидкости"),
+                          b -> sendSetting("toggle_sealfluids", 0)
+                  ).dimensions(this.x + 146, this.y + 184, 126, 18).build());
+
+                  this.durabilityButton = addTabWidget(this.miningWidgets, ButtonWidget.builder(
+                          Text.literal("Защита прочности"),
+                          b -> sendSetting("toggle_durability", 0)
+                  ).dimensions(this.x + 14, this.y + 206, 258, 18).build());
+              }
+
+              private void initSettingsTab() {
+                  this.autoTpButton = addTabWidget(this.settingsWidgets, ButtonWidget.builder(
+                          Text.literal("Авто-ТП"),
+                          b -> sendSetting("toggle_autotp", 0)
+                  ).dimensions(this.x + 14, this.y + 63, 84, 18).build());
+
+                  this.armorHideButton = addTabWidget(this.settingsWidgets, ButtonWidget.builder(
+                          Text.literal("Броня"),
+                          b -> sendSetting("toggle_armor", 0)
+                  ).dimensions(this.x + 102, this.y + 63, 84, 18).build());
+
+                  this.borderToggleButton = addTabWidget(this.settingsWidgets, ButtonWidget.builder(
+                          Text.literal("Границы"),
+                          b -> sendSetting("toggle_border", 0)
+                  ).dimensions(this.x + 190, this.y + 63, 84, 18).build());
+
+                  addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("Pos1 тут"), b -> sendSetting("area_pos1", 0))
+                          .dimensions(this.x + 14, this.y + 110, 62, 15).build());
+                  addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("Pos2 тут"), b -> sendSetting("area_pos2", 0))
+                          .dimensions(this.x + 79, this.y + 110, 62, 15).build());
+                  addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("Разметчик"), b -> sendSetting("wand", 0))
+                          .dimensions(this.x + 144, this.y + 110, 72, 15).build());
+                  addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("Сброс"), b -> sendSetting("area_clear", 0))
+                          .dimensions(this.x + 219, this.y + 110, 53, 15).build());
+
+                  addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("Склад рядом"), b -> sendSetting("deposit_set", 0))
+                          .dimensions(this.x + 14, this.y + 139, 82, 15).build());
+                  addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("Выгрузить"), b -> sendSetting("deposit_now", 0))
+                          .dimensions(this.x + 99, this.y + 139, 72, 15).build());
+                  addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("Сброс"), b -> sendSetting("deposit_clear", 0))
+                          .dimensions(this.x + 174, this.y + 139, 53, 15).build());
+
+                  addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("+ Из руки"), b -> sendSetting("wl_add_hand", 0))
+                          .dimensions(this.x + 14, this.y + 174, 62, 15)
+                          .tooltip(Tooltip.of(Text.literal("Добавить блок из основной руки в белый список копки")))
+                          .build());
+                  addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("Очист."), b -> sendSetting("wl_clear", 0))
+                          .dimensions(this.x + 79, this.y + 174, 48, 15).build());
+
+                  addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("+ Из руки"), b -> sendSetting("bl_add_hand", 0))
+                          .dimensions(this.x + 146, this.y + 174, 62, 15)
+                          .tooltip(Tooltip.of(Text.literal("Добавить блок из основной руки в чёрный список")))
+                          .build());
+                  addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("Очист."), b -> sendSetting("bl_clear", 0))
+                          .dimensions(this.x + 211, this.y + 174, 48, 15).build());
+
+                  addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("< Скин"), b -> sendSetting("skin_step", -1))
+                          .dimensions(this.x + 14, this.y + 206, 50, 17).build());
+                  addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("Скин >"), b -> sendSetting("skin_step", 1))
+                          .dimensions(this.x + 67, this.y + 206, 50, 17).build());
+                  this.slimToggleButton = addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("Wide"), b -> sendSetting("toggle_slim", 0))
+                          .dimensions(this.x + 120, this.y + 206, 64, 17).build());
+
+                  this.removeButton = addTabWidget(this.settingsWidgets, ButtonWidget.builder(Text.literal("§cУдалить"), b -> {
+                      if (!this.confirmRemove) {
+                          this.confirmRemove = true;
+                          refreshUi();
+                      } else {
+                          sendSetting("remove", 0);
+                      }
+                  }).dimensions(this.x + 206, this.y + 206, 66, 17)
+                          .tooltip(Tooltip.of(Text.literal("Нажмите дважды, чтобы удалить помощника")))
+                          .build());
+              }
+
+              private ButtonWidget addTabWidget(List<ButtonWidget> group, ButtonWidget widget) {
+                  group.add(widget);
+                  return this.addDrawableChild(widget);
+              }
+          EOF
+
+      - name: Block 44b - HelperScreen (2/2)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/client/HelperScreen.java
+
+              private void refreshUi() {
+                  int tab = this.handler.getTab();
+                  for (int i = 0; i < this.tabButtons.length; i++) {
+                      if (this.tabButtons[i] != null) {
+                          String prefix = (i == tab) ? "§e▸ " : "§7";
+                          this.tabButtons[i].setMessage(Text.literal(prefix + TAB_LABELS[i]));
+                          this.tabButtons[i].active = (i != tab);
+                      }
+                  }
+
+                  setGroupVisible(this.invWidgets, tab == HelperScreenHandler.TAB_INVENTORY);
+                  setGroupVisible(this.taskWidgets, tab == HelperScreenHandler.TAB_TASKS);
+                  setGroupVisible(this.miningWidgets, tab == HelperScreenHandler.TAB_MINING);
+                  setGroupVisible(this.settingsWidgets, tab == HelperScreenHandler.TAB_SETTINGS);
+
+                  int page = this.handler.getPage();
+                  if (this.prevPageButton != null) this.prevPageButton.active = page > 0;
+                  if (this.nextPageButton != null) this.nextPageButton.active = page < HelperScreenHandler.TOTAL_PAGES - 1;
+                  if (this.armorToggleTopButton != null) {
+                      this.armorToggleTopButton.setMessage(Text.literal(this.handler.isArmorHidden() ? "§cБр: СКР" : "§aБр: ВКЛ"));
+                  }
+
+                  HelperNetworking.HelperPanelSnapshot s = this.panel;
+                  boolean hasData = (s != null);
+
+                  HelperTask[] tasks = HelperTask.values();
+                  String[] taskLabels = {"Ожидание", "Следовать", "Прогрузка", "Бой", "Копка", "Стройка"};
+                  for (int i = 0; i < tasks.length; i++) {
+                      if (this.taskModeButtons[i] != null) {
+                          boolean activeTask = hasData && tasks[i].name().equalsIgnoreCase(s.taskName());
+                          this.taskModeButtons[i].setMessage(Text.literal((activeTask ? "§a● " : "") + taskLabels[i]));
+                      }
+                  }
+
+                  if (this.buildWallButton != null) {
+                      String shape = hasData ? s.buildShape() : "wall";
+                      this.buildWallButton.setMessage(Text.literal(("wall".equals(shape) ? "§e● " : "") + "Стена"));
+                      this.buildFloorButton.setMessage(Text.literal(("floor".equals(shape) ? "§e● " : "") + "Пол"));
+                      this.buildBoxButton.setMessage(Text.literal(("box".equals(shape) ? "§e● " : "") + "Коробка"));
+                      boolean isBox = "box".equals(shape);
+                      this.buildP2MinusButton.active = !isBox;
+                      this.buildP2PlusButton.active = !isBox;
+                  }
+
+                  if (this.modeQuarryButton != null) {
+                      String mm = hasData ? s.mineMode() : "quarry";
+                      this.modeQuarryButton.setMessage(Text.literal(("quarry".equals(mm) ? "§e● " : "") + "Карьер"));
+                      this.modeTunnelButton.setMessage(Text.literal(("tunnel".equals(mm) ? "§e● " : "") + "Туннель"));
+                      this.modeStairButton.setMessage(Text.literal(("stair".equals(mm) ? "§e● " : "") + "Лестница"));
+                      this.modeVeinButton.setMessage(Text.literal(("vein".equals(mm) ? "§e● " : "") + "Жилы"));
+
+                      int tw = hasData ? s.tunnelWidth() : 1;
+                      this.tunnel1x2Button.setMessage(Text.literal((tw == 1 ? "§e" : "") + "1×2"));
+                      this.tunnel2x2Button.setMessage(Text.literal((tw == 2 ? "§e" : "") + "2×2"));
+                      this.tunnel3x3Button.setMessage(Text.literal((tw == 3 ? "§e" : "") + "3×3"));
+
+                      this.autoTorchButton.setMessage(toggleText("Факелы", hasData && s.autoTorch()));
+                      this.sealFluidsButton.setMessage(toggleText("Жидкости", hasData && s.sealFluids()));
+                      this.durabilityButton.setMessage(toggleText("Защита прочности (≤2 ед.)", hasData && s.toolDurability()));
+                  }
+
+                  if (this.autoTpButton != null) {
+                      this.autoTpButton.setMessage(toggleText("Авто-ТП", hasData && s.autoTeleport()));
+                      boolean armorHidden = hasData ? s.hideArmor() : this.handler.isArmorHidden();
+                      this.armorHideButton.setMessage(Text.literal(armorHidden ? "Броня: §cСКР" : "Броня: §aВКЛ"));
+                      this.borderToggleButton.setMessage(toggleText("Границы", hasData && s.showAreaBorder()));
+                      boolean slim = hasData && s.slim();
+                      this.slimToggleButton.setMessage(Text.literal(slim ? "§bSlim (3px)" : "§fWide (4px)"));
+                  }
+
+                  if (this.removeButton != null) {
+                      this.removeButton.setMessage(Text.literal(this.confirmRemove ? "§4§lТочно?" : "§cУдалить"));
+                  }
+              }
+
+              private void setGroupVisible(List<ButtonWidget> group, boolean visible) {
+                  for (ButtonWidget w : group) {
+                      w.visible = visible;
+                  }
+              }
+
+              private Text toggleText(String label, boolean on) {
+                  return Text.literal(label + ": " + (on ? "§aВКЛ" : "§cВЫКЛ"));
+              }
+
+              private void drawPanelBox(DrawContext context, int x, int y, int w, int h, int bg, int border) {
+                  context.fill(x, y, x + w, y + h, border);
+                  context.fill(x + 1, y + 1, x + w - 1, y + h - 1, bg);
+              }
+
+              @Override
+              protected void drawBackground(DrawContext context, float deltaTicks, int mouseX, int mouseY) {
+                  int gx = this.x;
+                  int gy = this.y;
+                  int gw = this.backgroundWidth;
+                  int gh = this.backgroundHeight;
+
+                  context.fill(gx - 2, gy - 2, gx + gw + 2, gy + gh + 2, BG_OUTER);
+                  context.fill(gx - 1, gy - 1, gx + gw + 1, gy + gh + 1, BORDER_HIGHLIGHT);
+                  context.fill(gx, gy, gx + gw, gy + gh, BG_MAIN);
+
+                  context.fill(gx, gy, gx + gw, gy + 28, BG_HEADER);
+                  context.fill(gx, gy + 28, gx + gw, gy + 29, BORDER_SUBTLE);
+
+                  String skinId = this.panel != null ? this.panel.skinId() : HelperSkinRegistry.DEFAULT_ID;
+                  Identifier texture = resolveSkinTexture(skinId);
+                  drawPanelBox(context, gx + 7, gy + 5, 22, 22, 0xFF151820, BORDER_HIGHLIGHT);
+                  drawFaceIcon(context, texture, gx + 8, gy + 6, 20);
+
+                  float hp = this.panel != null ? this.panel.health() : 40.0f;
+                  float maxHp = this.panel != null ? Math.max(1.0f, this.panel.maxHealth()) : 40.0f;
+                  float hpRatio = Math.max(0.0f, Math.min(1.0f, hp / maxHp));
+                  int barX = gx + 128;
+                  context.fill(barX, gy + 7, barX + 68, gy + 15, 0xFF12151C);
+                  int hpColor = hpRatio > 0.55f ? 0xFF42C767 : (hpRatio > 0.25f ? 0xFFE5A93B : 0xFFE05252);
+                  context.fill(barX + 1, gy + 8, barX + 1 + Math.round(66 * hpRatio), gy + 14, hpColor);
+
+                  int used = this.panel != null ? this.panel.usedSlots() : 0;
+                  float slotRatio = Math.max(0.0f, Math.min(1.0f, used / 100.0f));
+                  context.fill(barX, gy + 18, barX + 68, gy + 24, 0xFF12151C);
+                  int slotColor = used >= 90 ? 0xFFE05252 : (used >= 70 ? 0xFFE5A93B : 0xFF4DA3FF);
+                  context.fill(barX + 1, gy + 19, barX + 1 + Math.round(66 * slotRatio), gy + 23, slotColor);
+
+                  int tab = this.handler.getTab();
+                  if (tab == HelperScreenHandler.TAB_INVENTORY) {
+                      for (int i = 0; i < this.handler.slots.size(); i++) {
+                          Slot slot = this.handler.slots.get(i);
+                          if (!slot.isEnabled()) {
+                              continue;
+                          }
+                          int sx = gx + slot.x - 1;
+                          int sy = gy + slot.y - 1;
+                          int border = i < 6 ? 0xFF515E7A : 0xFF333949;
+                          int fill = i < 6 ? 0xFF282E3D : 0xFF14171F;
+                          context.fill(sx, sy, sx + 18, sy + 18, border);
+                          context.fill(sx + 1, sy + 1, sx + 17, sy + 17, fill);
+                          if (i < EQUIP_HINTS.length && !slot.hasStack()) {
+                              context.drawText(this.textRenderer, EQUIP_HINTS[i], sx + 6, sy + 5, 0xFF6B7794, false);
+                          }
+                      }
+
+                      drawPanelBox(context, gx + 222, gy + 48, 56, 76, 0xFF14171F, BORDER_SUBTLE);
+                      boolean slim = this.panel != null && this.panel.slim();
+                      drawFullBodyPreview(context, texture, slim, gx + 250, gy + 54, 2);
+
+                      context.fill(gx + 8, gy + 160, gx + gw - 8, gy + 161, BORDER_SUBTLE);
+                      if (this.panel != null) {
+                          drawPanelBox(context, gx + 212, gy + 171, 66, 74, BG_CARD, BORDER_SUBTLE);
+                      }
+                  } else if (tab == HelperScreenHandler.TAB_TASKS) {
+                      drawPanelBox(context, gx + 8, gy + 48, 270, 66, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 118, 270, 36, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 158, 270, 72, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 234, 270, 14, 0xFF151820, BORDER_SUBTLE);
+                  } else if (tab == HelperScreenHandler.TAB_MINING) {
+                      drawPanelBox(context, gx + 8, gy + 48, 270, 44, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 96, 270, 68, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 168, 270, 62, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 234, 270, 14, 0xFF151820, BORDER_SUBTLE);
+                  } else if (tab == HelperScreenHandler.TAB_SETTINGS) {
+                      drawPanelBox(context, gx + 8, gy + 48, 270, 44, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 96, 270, 62, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 162, 270, 32, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 198, 270, 32, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 234, 270, 14, 0xFF151820, BORDER_SUBTLE);
+                  }
+              }
+
+              @Override
+              protected void drawForeground(DrawContext context, int mouseX, int mouseY) {
+                  String name = this.panel != null ? this.panel.name() : this.title.getString();
+                  context.drawText(this.textRenderer, trimToWidth(name, 90), 34, 6, 0xFFFFFFFF, true);
+
+                  String taskName = this.panel != null ? this.panel.taskName() : "IDLE";
+                  context.drawText(this.textRenderer, shortTaskLabel(taskName), 34, 17, taskColor(taskName), false);
+
+                  if (this.panel != null) {
+                      String hpStr = String.format("%.0f/%.0f", this.panel.health(), this.panel.maxHealth());
+                      int hpW = this.textRenderer.getWidth(hpStr);
+                      context.drawText(this.textRenderer, hpStr, 162 - hpW / 2, 7, 0xFFFFFFFF, true);
+
+                      String slotStr = this.panel.usedSlots() + "/100";
+                      int slotW = this.textRenderer.getWidth(slotStr);
+                      context.drawText(this.textRenderer, slotStr, 162 - slotW / 2, 17, 0xFFDCE6FF, false);
+                  }
+
+                  int tab = this.handler.getTab();
+                  if (tab == HelperScreenHandler.TAB_INVENTORY) {
+                      int page = this.handler.getPage();
+                      int from = page * HelperScreenHandler.PAGE_SIZE + 1;
+                      int to = from + HelperScreenHandler.PAGE_SIZE - 1;
+                      String pageInfo = "Стр." + (page + 1) + "/2 (" + from + "-" + to + ")";
+                      int pw = this.textRenderer.getWidth(pageInfo);
+                      context.drawText(this.textRenderer, pageInfo, 126 - pw / 2, 146, 0xFFC5CEE0, false);
+
+                      int used = this.panel != null ? this.panel.usedSlots() : 0;
+                      String invCount = used + "/100";
+                      int iw = this.textRenderer.getWidth(invCount);
+                      context.drawText(this.textRenderer, invCount, 250 - iw / 2, 147, used >= 90 ? 0xFFFF6B6B : 0xFF9AC5FF, false);
+
+                      context.drawText(this.textRenderer, "Инв. игрока", 46, 162, 0xFFB0BACF, false);
+
+                      if (this.panel != null) {
+                          context.drawText(this.textRenderer, "Позиция:", 216, 176, 0xFF8B98B8, false);
+                          context.drawText(this.textRenderer, "X: " + this.panel.x(), 216, 188, 0xFFE6ECF7, false);
+                          context.drawText(this.textRenderer, "Y: " + this.panel.y(), 216, 198, 0xFFE6ECF7, false);
+                          context.drawText(this.textRenderer, "Z: " + this.panel.z(), 216, 208, 0xFFE6ECF7, false);
+                          context.drawText(this.textRenderer, trimToWidth(this.panel.dimension(), 58), 216, 222, 0xFF7FD1FF, false);
+                          String model = this.panel.slim() ? "Slim" : "Wide";
+                          context.drawText(this.textRenderer, model, 216, 233, 0xFF9EA8BD, false);
+                      }
+                  } else if (tab == HelperScreenHandler.TAB_TASKS) {
+                      context.drawText(this.textRenderer, "Режим работы помощника", 14, 52, 0xFFD6DEEF, false);
+                      context.drawText(this.textRenderer, "Быстрые действия", 14, 121, 0xFFD6DEEF, false);
+                      context.drawText(this.textRenderer, "Строительство", 14, 162, 0xFFD6DEEF, false);
+
+                      String shape = this.panel != null ? this.panel.buildShape() : "wall";
+                      int p1 = this.panel != null ? this.panel.buildParam1() : 5;
+                      int p2 = this.panel != null ? this.panel.buildParam2() : 3;
+                      String l1 = "box".equals(shape) ? ("Разм:" + p1) : ("Дл:" + p1);
+                      String l2 = "floor".equals(shape) ? ("Шир:" + p2) : ("Выс:" + p2);
+                      context.drawText(this.textRenderer, l1, 60 - this.textRenderer.getWidth(l1) / 2, 201, 0xFFFFFFFF, false);
+                      if (!"box".equals(shape)) {
+                          context.drawText(this.textRenderer, l2, 160 - this.textRenderer.getWidth(l2) / 2, 201, 0xFFFFFFFF, false);
+                      } else {
+                          String dash = "куб";
+                          context.drawText(this.textRenderer, dash, 160 - this.textRenderer.getWidth(dash) / 2, 201, 0xFF8B98B8, false);
+                      }
+                      context.drawText(this.textRenderer, "Блоки берутся из инвентаря или сундука рядом (≤6 бл.)", 14, 218, 0xFF8B98B8, false);
+                      drawStatusBar(context);
+                  } else if (tab == HelperScreenHandler.TAB_MINING) {
+                      context.drawText(this.textRenderer, "Режим копки", 14, 52, 0xFFD6DEEF, false);
+                      context.drawText(this.textRenderer, "Параметры копки", 14, 100, 0xFFD6DEEF, false);
+                      context.drawText(this.textRenderer, "Безопасность и инструменты", 14, 172, 0xFFD6DEEF, false);
+
+                      int radius = this.panel != null ? this.panel.mineRadius() : 4;
+                      int stairY = this.panel != null ? this.panel.stairTargetY() : -58;
+                      int tLen = this.panel != null ? this.panel.tunnelLength() : 32;
+
+                      context.drawText(this.textRenderer, "Радиус:", 14, 116, 0xFFB0BACF, false);
+                      String rStr = String.valueOf(radius);
+                      context.drawText(this.textRenderer, rStr, 110 - this.textRenderer.getWidth(rStr) / 2, 116, 0xFFFFFFFF, false);
+
+                      context.drawText(this.textRenderer, "Цель Y:", 152, 116, 0xFFB0BACF, false);
+                      String yStr = String.valueOf(stairY);
+                      context.drawText(this.textRenderer, yStr, 234 - this.textRenderer.getWidth(yStr) / 2, 116, 0xFFFFFFFF, false);
+
+                      context.drawText(this.textRenderer, "Длина:", 144, 140, 0xFFB0BACF, false);
+                      String lStr = String.valueOf(tLen);
+                      context.drawText(this.textRenderer, lStr, 230 - this.textRenderer.getWidth(lStr) / 2, 140, 0xFFFFFFFF, false);
+                      drawStatusBar(context);
+                  } else if (tab == HelperScreenHandler.TAB_SETTINGS) {
+                      context.drawText(this.textRenderer, "Поведение и отображение", 14, 52, 0xFFD6DEEF, false);
+                      String areaText = this.panel != null ? this.panel.areaText() : "не задана";
+                      String depText = this.panel != null ? this.panel.depositText() : "не задан";
+                      context.drawText(this.textRenderer, trimToWidth("Область: " + areaText, 258), 14, 100, 0xFFD6DEEF, false);
+                      context.drawText(this.textRenderer, trimToWidth("Склад: " + depText, 258), 14, 129, 0xFFD6DEEF, false);
+
+                      int wl = this.panel != null ? this.panel.whitelistCount() : 0;
+                      int bl = this.panel != null ? this.panel.blacklistCount() : 0;
+                      context.drawText(this.textRenderer, "Белый список: " + wl, 14, 165, 0xFF7BE88C, false);
+                      context.drawText(this.textRenderer, "Чёрный список: " + bl, 146, 165, 0xFFFF8585, false);
+                      drawStatusBar(context);
+                  }
+              }
+
+              private void drawStatusBar(DrawContext context) {
+                  String status = "";
+                  int color = 0xFF9EA8BD;
+                  if (this.panel != null) {
+                      if (!this.panel.statusMessage().isEmpty()) {
+                          status = this.panel.statusMessage();
+                          color = 0xFFE5D27B;
+                      } else {
+                          status = this.panel.dimension() + " | " + this.panel.x() + " " + this.panel.y() + " " + this.panel.z();
+                      }
+                  }
+                  context.drawText(this.textRenderer, trimToWidth(status, 258), 14, 237, color, false);
+              }
+
+              @Override
+              public void render(DrawContext context, int mouseX, int mouseY, float deltaTicks) {
+                  refreshUi();
+                  super.render(context, mouseX, mouseY, deltaTicks);
+                  this.drawMouseoverTooltip(context, mouseX, mouseY);
+              }
+
+              private Identifier resolveSkinTexture(String skinId) {
+                  HelperSkinRegistry.SkinEntry entry = HelperSkinRegistry.getById(skinId);
+                  return entry != null ? entry.texture() : HelperSkinRegistry.DEFAULT_ENTRY.texture();
+              }
+
+              private String shortTaskLabel(String taskName) {
+                  return switch (taskName.toUpperCase()) {
+                      case "FOLLOW" -> "Следует";
+                      case "CHUNKLOAD" -> "Прогрузка 3×3";
+                      case "FIGHT" -> "Бой";
+                      case "MINE" -> "Копает";
+                      case "BUILD" -> "Строит";
+                      default -> "Ожидание";
+                  };
+              }
+
+              private int taskColor(String taskName) {
+                  return switch (taskName.toUpperCase()) {
+                      case "FOLLOW" -> 0xFF55E6A5;
+                      case "CHUNKLOAD" -> 0xFF66C2FF;
+                      case "FIGHT" -> 0xFFFF6E6E;
+                      case "MINE" -> 0xFFFFCC55;
+                      case "BUILD" -> 0xFFD08CFF;
+                      default -> 0xFF9EA8BD;
+                  };
+              }
+
+              private void drawFaceIcon(DrawContext context, Identifier texture, int x, int y, int size) {
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, x, y, 8.0f, 8.0f, size, size, 8, 8, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, x, y, 40.0f, 8.0f, size, size, 8, 8, 64, 64, 0xFFFFFFFF);
+              }
+
+              private void drawFullBodyPreview(DrawContext context, Identifier texture, boolean slim, int centerX, int topY, int s) {
+                  int armW = slim ? 3 : 4;
+                  int bodyW = 8 * s;
+                  int bodyH = 12 * s;
+                  int headSize = 8 * s;
+                  int legW = 4 * s;
+                  int legH = 12 * s;
+
+                  int headX = centerX - headSize / 2;
+                  int torsoX = centerX - bodyW / 2;
+                  int torsoY = topY + headSize;
+                  int rightArmX = torsoX - armW * s;
+                  int leftArmX = torsoX + bodyW;
+                  int legsY = torsoY + bodyH;
+
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, headX, topY, 8.0f, 8.0f, headSize, headSize, 8, 8, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, headX, topY, 40.0f, 8.0f, headSize, headSize, 8, 8, 64, 64, 0xFFFFFFFF);
+
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, torsoX, torsoY, 20.0f, 20.0f, bodyW, bodyH, 8, 12, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, torsoX, torsoY, 20.0f, 36.0f, bodyW, bodyH, 8, 12, 64, 64, 0xFFFFFFFF);
+
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, rightArmX, torsoY, 44.0f, 20.0f, armW * s, bodyH, armW, 12, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, rightArmX, torsoY, 44.0f, 36.0f, armW * s, bodyH, armW, 12, 64, 64, 0xFFFFFFFF);
+
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, leftArmX, torsoY, 36.0f, 52.0f, armW * s, bodyH, armW, 12, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, leftArmX, torsoY, 52.0f, 52.0f, armW * s, bodyH, armW, 12, 64, 64, 0xFFFFFFFF);
+
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, torsoX, legsY, 4.0f, 20.0f, legW, legH, 4, 12, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, torsoX, legsY, 4.0f, 36.0f, legW, legH, 4, 12, 64, 64, 0xFFFFFFFF);
+
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, torsoX + legW, legsY, 20.0f, 52.0f, legW, legH, 4, 12, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, torsoX + legW, legsY, 4.0f, 52.0f, legW, legH, 4, 12, 64, 64, 0xFFFFFFFF);
+              }
+
+              private String trimToWidth(String text, int maxWidth) {
+                  if (this.textRenderer.getWidth(text) <= maxWidth) {
+                      return text;
+                  }
+                  String s = text;
+                  while (s.length() > 1 && this.textRenderer.getWidth(s + "..") > maxWidth) {
+                      s = s.substring(0, s.length() - 1);
+                  }
+                  return s + "..";
+              }
+          }
+          EOF
+
+      - name: Block 44c - HelperListScreen.java
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/client/HelperListScreen.java
+          package com.helperbot.client;
+
+          import com.helperbot.network.HelperNetworking;
+          import com.helperbot.screen.HelperScreenHandler;
+          import com.helperbot.skin.HelperSkinRegistry;
+          import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+          import net.minecraft.client.gl.RenderPipelines;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.client.gui.tooltip.Tooltip;
+          import net.minecraft.client.gui.widget.ButtonWidget;
+          import net.minecraft.client.gui.widget.TextFieldWidget;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.Identifier;
+          import org.jetbrains.annotations.Nullable;
+
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.Locale;
+
+          public class HelperListScreen extends Screen {
+              private static final int GUI_WIDTH = 340;
+              private static final int GUI_HEIGHT = 236;
+              private static final int CARDS_PER_PAGE = 3;
+              private static final int CARD_HEIGHT = 54;
+              private static final int CARD_GAP = 4;
+
+              private static final int BG_OUTER = 0xFF0E1015;
+              private static final int BG_MAIN = 0xFF1C1F27;
+              private static final int BG_HEADER = 0xFF242936;
+              private static final int BG_CARD = 0xFF232834;
+              private static final int BORDER_SUBTLE = 0xFF353C4D;
+              private static final int BORDER_HIGHLIGHT = 0xFF4A5570;
+
+              private final List<HelperNetworking.HelperSummary> allHelpers = new ArrayList<>();
+              private final List<HelperNetworking.HelperSummary> filteredHelpers = new ArrayList<>();
+
+              private final ButtonWidget[] invButtons = new ButtonWidget[CARDS_PER_PAGE];
+              private final ButtonWidget[] settingsButtons = new ButtonWidget[CARDS_PER_PAGE];
+              private final ButtonWidget[] tpButtons = new ButtonWidget[CARDS_PER_PAGE];
+
+              private int guiX;
+              private int guiY;
+              private int page = 0;
+              private String searchQuery = "";
+
+              private TextFieldWidget searchField;
+              private ButtonWidget prevButton;
+              private ButtonWidget nextButton;
+
+              public HelperListScreen(List<HelperNetworking.HelperSummary> initialHelpers) {
+                  super(Text.literal("Список помощников"));
+                  this.allHelpers.addAll(initialHelpers);
+                  applyFilter();
+              }
+
+              public void updateHelpers(List<HelperNetworking.HelperSummary> helpers) {
+                  this.allHelpers.clear();
+                  this.allHelpers.addAll(helpers);
+                  applyFilter();
+                  refreshWidgets();
+              }
+
+              @Override
+              public boolean shouldPause() {
+                  return false;
+              }
+
+              private void applyFilter() {
+                  this.filteredHelpers.clear();
+                  String q = this.searchQuery.trim().toLowerCase(Locale.ROOT);
+                  for (HelperNetworking.HelperSummary s : this.allHelpers) {
+                      if (q.isEmpty() || s.name().toLowerCase(Locale.ROOT).contains(q)) {
+                          this.filteredHelpers.add(s);
+                      }
+                  }
+                  int totalPages = getTotalPages();
+                  if (this.page >= totalPages) {
+                      this.page = Math.max(0, totalPages - 1);
+                  }
+              }
+
+              private int getTotalPages() {
+                  return Math.max(1, (this.filteredHelpers.size() + CARDS_PER_PAGE - 1) / CARDS_PER_PAGE);
+              }
+
+              @Override
+              protected void init() {
+                  this.guiX = (this.width - GUI_WIDTH) / 2;
+                  this.guiY = (this.height - GUI_HEIGHT) / 2;
+
+                  this.searchField = new TextFieldWidget(
+                          this.textRenderer,
+                          this.guiX + 130,
+                          this.guiY + 6,
+                          88,
+                          16,
+                          Text.literal("Поиск по имени")
+                  );
+                  this.searchField.setMaxLength(32);
+                  this.searchField.setText(this.searchQuery);
+                  this.searchField.setChangedListener(text -> {
+                      this.searchQuery = text;
+                      this.page = 0;
+                      applyFilter();
+                      refreshWidgets();
+                  });
+                  this.addDrawableChild(this.searchField);
+
+                  this.addDrawableChild(ButtonWidget.builder(Text.literal("Обнов."), b -> HelperBotClient.requestHelpersList())
+                          .dimensions(this.guiX + 222, this.guiY + 6, 44, 16)
+                          .tooltip(Tooltip.of(Text.literal("Обновить список и превью инвентарей")))
+                          .build());
+
+                  this.addDrawableChild(ButtonWidget.builder(Text.literal("§a+ Призв."), b -> {
+                      if (this.client != null) {
+                          this.client.setScreen(new HelperSpawnScreen());
+                      }
+                  }).dimensions(this.guiX + 269, this.guiY + 6, 46, 16)
+                          .tooltip(Tooltip.of(Text.literal("Открыть меню призыва нового помощника (H)")))
+                          .build());
+
+                  this.addDrawableChild(ButtonWidget.builder(Text.literal("×"), b -> this.close())
+                          .dimensions(this.guiX + 318, this.guiY + 6, 16, 16)
+                          .build());
+
+                  for (int i = 0; i < CARDS_PER_PAGE; i++) {
+                      final int slot = i;
+                      int cardY = this.guiY + 34 + i * (CARD_HEIGHT + CARD_GAP);
+                      int bx = this.guiX + 8 + 264;
+
+                      this.invButtons[i] = this.addDrawableChild(ButtonWidget.builder(Text.literal("Инв."), b -> openHelper(slot, HelperScreenHandler.TAB_INVENTORY))
+                              .dimensions(bx, cardY + 3, 55, 15)
+                              .tooltip(Tooltip.of(Text.literal("Открыть полный инвентарь (100 слотов)")))
+                              .build());
+
+                      this.settingsButtons[i] = this.addDrawableChild(ButtonWidget.builder(Text.literal("Настр."), b -> openHelper(slot, HelperScreenHandler.TAB_TASKS))
+                              .dimensions(bx, cardY + 20, 55, 15)
+                              .tooltip(Tooltip.of(Text.literal("Открыть задачи и настройки помощника")))
+                              .build());
+
+                      this.tpButtons[i] = this.addDrawableChild(ButtonWidget.builder(Text.literal("ТП"), b -> teleportHelper(slot))
+                              .dimensions(bx, cardY + 37, 55, 15)
+                              .tooltip(Tooltip.of(Text.literal("Телепортировать помощника к себе")))
+                              .build());
+                  }
+
+                  this.prevButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("<"), b -> {
+                      if (this.page > 0) {
+                          this.page--;
+                          refreshWidgets();
+                      }
+                  }).dimensions(this.guiX + 246, this.guiY + 211, 24, 18).build());
+
+                  this.nextButton = this.addDrawableChild(ButtonWidget.builder(Text.literal(">"), b -> {
+                      if (this.page < getTotalPages() - 1) {
+                          this.page++;
+                          refreshWidgets();
+                      }
+                  }).dimensions(this.guiX + 308, this.guiY + 211, 24, 18).build());
+
+                  refreshWidgets();
+              }
+
+              @Nullable
+              private HelperNetworking.HelperSummary getHelperAtSlot(int slot) {
+                  int idx = this.page * CARDS_PER_PAGE + slot;
+                  if (idx < 0 || idx >= this.filteredHelpers.size()) {
+                      return null;
+                  }
+                  return this.filteredHelpers.get(idx);
+              }
+
+              private void openHelper(int slot, int tab) {
+                  HelperNetworking.HelperSummary s = getHelperAtSlot(slot);
+                  if (s != null) {
+                      ClientPlayNetworking.send(new HelperNetworking.OpenHelperInventoryC2SPayload(s.uuid(), tab));
+                  }
+              }
+
+              private void teleportHelper(int slot) {
+                  HelperNetworking.HelperSummary s = getHelperAtSlot(slot);
+                  if (s != null) {
+                      ClientPlayNetworking.send(new HelperNetworking.TeleportHelperC2SPayload(s.uuid()));
+                  }
+              }
+
+              private void refreshWidgets() {
+                  for (int i = 0; i < CARDS_PER_PAGE; i++) {
+                      boolean present = getHelperAtSlot(i) != null;
+                      if (this.invButtons[i] != null) this.invButtons[i].visible = present;
+                      if (this.settingsButtons[i] != null) this.settingsButtons[i].visible = present;
+                      if (this.tpButtons[i] != null) this.tpButtons[i].visible = present;
+                  }
+                  if (this.prevButton != null) this.prevButton.active = this.page > 0;
+                  if (this.nextButton != null) this.nextButton.active = this.page < getTotalPages() - 1;
+              }
+
+              @Override
+              public void renderBackground(DrawContext context, int mouseX, int mouseY, float deltaTicks) {
+                  super.renderBackground(context, mouseX, mouseY, deltaTicks);
+                  int gx = this.guiX;
+                  int gy = this.guiY;
+
+                  context.fill(gx - 2, gy - 2, gx + GUI_WIDTH + 2, gy + GUI_HEIGHT + 2, BG_OUTER);
+                  context.fill(gx - 1, gy - 1, gx + GUI_WIDTH + 1, gy + GUI_HEIGHT + 1, BORDER_HIGHLIGHT);
+                  context.fill(gx, gy, gx + GUI_WIDTH, gy + GUI_HEIGHT, BG_MAIN);
+
+                  context.fill(gx, gy, gx + GUI_WIDTH, gy + 28, BG_HEADER);
+                  context.fill(gx, gy + 28, gx + GUI_WIDTH, gy + 29, BORDER_SUBTLE);
+
+                  for (int i = 0; i < CARDS_PER_PAGE; i++) {
+                      HelperNetworking.HelperSummary s = getHelperAtSlot(i);
+                      if (s == null) {
+                          break;
+                      }
+                      int cx = gx + 8;
+                      int cy = gy + 34 + i * (CARD_HEIGHT + CARD_GAP);
+                      context.fill(cx, cy, cx + 324, cy + CARD_HEIGHT, BORDER_SUBTLE);
+                      context.fill(cx + 1, cy + 1, cx + 323, cy + CARD_HEIGHT - 1, BG_CARD);
+
+                      context.fill(cx + 5, cy + 6, cx + 35, cy + 36, BORDER_HIGHLIGHT);
+                      context.fill(cx + 6, cy + 7, cx + 34, cy + 35, 0xFF14171F);
+                      Identifier texture = resolveSkinTexture(s.skinId());
+                      drawFaceIcon(context, texture, cx + 6, cy + 7, 28);
+
+                      float maxHp = Math.max(1.0f, s.maxHealth());
+                      float hpRatio = Math.max(0.0f, Math.min(1.0f, s.health() / maxHp));
+                      int hpColor = hpRatio > 0.55f ? 0xFF42C767 : (hpRatio > 0.25f ? 0xFFE5A93B : 0xFFE05252);
+                      context.fill(cx + 40, cy + 29, cx + 122, cy + 37, 0xFF12151C);
+                      context.fill(cx + 41, cy + 30, cx + 41 + Math.round(80 * hpRatio), cy + 36, hpColor);
+
+                      float slotRatio = Math.max(0.0f, Math.min(1.0f, s.usedSlots() / 100.0f));
+                      int slotColor = s.usedSlots() >= 90 ? 0xFFE05252 : (s.usedSlots() >= 70 ? 0xFFE5A93B : 0xFF4DA3FF);
+                      context.fill(cx + 40, cy + 40, cx + 122, cy + 48, 0xFF12151C);
+                      context.fill(cx + 41, cy + 41, cx + 41 + Math.round(80 * slotRatio), cy + 47, slotColor);
+
+                      for (int slotIdx = 0; slotIdx < 7; slotIdx++) {
+                          int sx = cx + 128 + slotIdx * 18;
+                          int sy = cy + 29;
+                          int border = (slotIdx == 0) ? 0xFF7B6F46 : 0xFF333949;
+                          int fill = (slotIdx == 0) ? 0xFF28251E : 0xFF14171F;
+                          context.fill(sx, sy, sx + 18, sy + 18, border);
+                          context.fill(sx + 1, sy + 1, sx + 17, sy + 17, fill);
+                      }
+                  }
+
+                  context.fill(gx + 8, gy + 207, gx + GUI_WIDTH - 8, gy + 208, BORDER_SUBTLE);
+              }
+
+              @Override
+              public void render(DrawContext context, int mouseX, int mouseY, float deltaTicks) {
+                  super.render(context, mouseX, mouseY, deltaTicks);
+
+                  String header = "Помощники (" + this.allHelpers.size() + ")";
+                  context.drawText(this.textRenderer, trimToWidth(header, 84), this.guiX + 10, this.guiY + 10, 0xFFFFFFFF, true);
+                  context.drawText(this.textRenderer, "Поиск:", this.guiX + 95, this.guiY + 10, 0xFFB0BACF, false);
+
+                  ItemStack hoveredItem = ItemStack.EMPTY;
+
+                  for (int i = 0; i < CARDS_PER_PAGE; i++) {
+                      HelperNetworking.HelperSummary s = getHelperAtSlot(i);
+                      if (s == null) {
+                          break;
+                      }
+                      int cx = this.guiX + 8;
+                      int cy = this.guiY + 34 + i * (CARD_HEIGHT + CARD_GAP);
+
+                      context.drawText(this.textRenderer, trimToWidth(s.name(), 118), cx + 40, cy + 6, 0xFFFFFFFF, true);
+                      String taskText = shortTaskLabel(s.taskName());
+                      context.drawText(this.textRenderer, trimToWidth(taskText, 92), cx + 162, cy + 6, taskColor(s.taskName()), false);
+
+                      String distText = s.distance() >= 0 ? (s.distance() + "м") : "др. мир";
+                      String loc = s.x() + " " + s.y() + " " + s.z() + " • " + s.dimension() + " • " + distText;
+                      context.drawText(this.textRenderer, trimToWidth(loc, 216), cx + 40, cy + 17, 0xFF9EA8BD, false);
+
+                      String hpText = String.format("%.0f/%.0f", s.health(), s.maxHealth());
+                      context.drawText(this.textRenderer, hpText, cx + 81 - this.textRenderer.getWidth(hpText) / 2, cy + 29, 0xFFFFFFFF, true);
+
+                      String slotText = s.usedSlots() + "/100";
+                      context.drawText(this.textRenderer, slotText, cx + 81 - this.textRenderer.getWidth(slotText) / 2, cy + 40, 0xFFDCE6FF, false);
+
+                      String modelTag = s.slim() ? "slim" : "wide";
+                      context.drawText(this.textRenderer, modelTag, cx + 20 - this.textRenderer.getWidth(modelTag) / 2, cy + 39, 0xFF7D879E, false);
+
+                      List<ItemStack> items = s.previewItems();
+                      for (int slotIdx = 0; slotIdx < 7; slotIdx++) {
+                          int sx = cx + 128 + slotIdx * 18;
+                          int sy = cy + 29;
+                          ItemStack stack = slotIdx < items.size() ? items.get(slotIdx) : ItemStack.EMPTY;
+                          if (!stack.isEmpty()) {
+                              context.drawItemWithoutEntity(stack, sx + 1, sy + 1);
+                              context.drawStackOverlay(this.textRenderer, stack, sx + 1, sy + 1, null);
+                              if (mouseX >= sx && mouseX < sx + 18 && mouseY >= sy && mouseY < sy + 18) {
+                                  hoveredItem = stack;
+                              }
+                          } else if (slotIdx == 0) {
+                              context.drawText(this.textRenderer, "Р", sx + 6, sy + 5, 0xFF6B6242, false);
+                          }
+                      }
+                  }
+
+                  if (this.allHelpers.isEmpty()) {
+                      String line1 = "У вас пока нет призванных помощников";
+                      String line2 = "Нажмите «+ Призв.» или клавишу H, чтобы создать первого";
+                      context.drawText(this.textRenderer, line1, this.guiX + GUI_WIDTH / 2 - this.textRenderer.getWidth(line1) / 2, this.guiY + 108, 0xFFE2E8F5, true);
+                      context.drawText(this.textRenderer, line2, this.guiX + GUI_WIDTH / 2 - this.textRenderer.getWidth(line2) / 2, this.guiY + 123, 0xFF8B98B8, false);
+                  } else if (this.filteredHelpers.isEmpty()) {
+                      String empty = "По запросу ничего не найдено";
+                      context.drawText(this.textRenderer, empty, this.guiX + GUI_WIDTH / 2 - this.textRenderer.getWidth(empty) / 2, this.guiY + 114, 0xFF9EA8BD, false);
+                  }
+
+                  context.drawText(this.textRenderer, "Наведите на предмет в карточке или нажмите «Инв.»", this.guiX + 10, this.guiY + 216, 0xFF8B98B8, false);
+
+                  String pageStr = (this.page + 1) + " / " + getTotalPages();
+                  context.drawText(this.textRenderer, pageStr, this.guiX + 289 - this.textRenderer.getWidth(pageStr) / 2, this.guiY + 216, 0xFFD6DEEF, false);
+
+                  if (!hoveredItem.isEmpty()) {
+                      context.drawItemTooltip(this.textRenderer, hoveredItem, mouseX, mouseY);
+                  }
+              }
+
+              private Identifier resolveSkinTexture(String skinId) {
+                  HelperSkinRegistry.SkinEntry entry = HelperSkinRegistry.getById(skinId);
+                  return entry != null ? entry.texture() : HelperSkinRegistry.DEFAULT_ENTRY.texture();
+              }
+
+              private String shortTaskLabel(String taskName) {
+                  return switch (taskName.toUpperCase()) {
+                      case "FOLLOW" -> "● Следует";
+                      case "CHUNKLOAD" -> "● Прогрузка";
+                      case "FIGHT" -> "● Бой";
+                      case "MINE" -> "● Копка";
+                      case "BUILD" -> "● Стройка";
+                      default -> "● Ожидание";
+                  };
+              }
+
+              private int taskColor(String taskName) {
+                  return switch (taskName.toUpperCase()) {
+                      case "FOLLOW" -> 0xFF55E6A5;
+                      case "CHUNKLOAD" -> 0xFF66C2FF;
+                      case "FIGHT" -> 0xFFFF6E6E;
+                      case "MINE" -> 0xFFFFCC55;
+                      case "BUILD" -> 0xFFD08CFF;
+                      default -> 0xFF9EA8BD;
+                  };
+              }
+
+              private void drawFaceIcon(DrawContext context, Identifier texture, int x, int y, int size) {
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, x, y, 8.0f, 8.0f, size, size, 8, 8, 64, 64, 0xFFFFFFFF);
+                  context.drawTexture(RenderPipelines.GUI_TEXTURED, texture, x, y, 40.0f, 8.0f, size, size, 8, 8, 64, 64, 0xFFFFFFFF);
+              }
+
+              private String trimToWidth(String text, int maxWidth) {
+                  if (this.textRenderer.getWidth(text) <= maxWidth) {
+                      return text;
+                  }
+                  String s = text;
+                  while (s.length() > 1 && this.textRenderer.getWidth(s + "..") > maxWidth) {
+                      s = s.substring(0, s.length() - 1);
+                  }
+                  return s + "..";
               }
           }
           EOF
