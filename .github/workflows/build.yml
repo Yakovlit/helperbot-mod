@@ -1622,7 +1622,9 @@ jobs:
           import net.minecraft.component.DataComponentTypes;
           import net.minecraft.component.type.EquippableComponent;
           import net.minecraft.component.type.FoodComponent;
+          import net.minecraft.component.type.PotionContentsComponent;
           import net.minecraft.entity.Entity;
+          import net.minecraft.entity.EntityPose;
           import net.minecraft.entity.EntityType;
           import net.minecraft.entity.EquipmentSlot;
           import net.minecraft.entity.ItemEntity;
@@ -1636,11 +1638,22 @@ jobs:
           import net.minecraft.entity.data.DataTracker;
           import net.minecraft.entity.data.TrackedData;
           import net.minecraft.entity.data.TrackedDataHandlerRegistry;
+          import net.minecraft.entity.effect.StatusEffectInstance;
+          import net.minecraft.entity.effect.StatusEffects;
+          import net.minecraft.entity.mob.AbstractSkeletonEntity;
+          import net.minecraft.entity.mob.BreezeEntity;
           import net.minecraft.entity.mob.CreeperEntity;
+          import net.minecraft.entity.mob.GhastEntity;
           import net.minecraft.entity.mob.HostileEntity;
           import net.minecraft.entity.mob.MobEntity;
           import net.minecraft.entity.mob.PathAwareEntity;
+          import net.minecraft.entity.mob.PhantomEntity;
+          import net.minecraft.entity.mob.PillagerEntity;
+          import net.minecraft.entity.mob.ShulkerEntity;
+          import net.minecraft.entity.mob.WitchEntity;
           import net.minecraft.entity.player.PlayerEntity;
+          import net.minecraft.entity.projectile.ArrowEntity;
+          import net.minecraft.entity.projectile.PersistentProjectileEntity;
           import net.minecraft.inventory.Inventories;
           import net.minecraft.inventory.Inventory;
           import net.minecraft.inventory.SimpleInventory;
@@ -1651,6 +1664,7 @@ jobs:
           import net.minecraft.particle.DustParticleEffect;
           import net.minecraft.particle.ParticleTypes;
           import net.minecraft.registry.Registries;
+          import net.minecraft.registry.tag.DamageTypeTags;
           import net.minecraft.registry.tag.FluidTags;
           import net.minecraft.registry.tag.ItemTags;
           import net.minecraft.screen.PropertyDelegate;
@@ -1698,6 +1712,7 @@ jobs:
               private static final TrackedData<String> SKIN_ID = DataTracker.registerData(HelperEntity.class, TrackedDataHandlerRegistry.STRING);
               private static final TrackedData<Boolean> SLIM_SKIN = DataTracker.registerData(HelperEntity.class, TrackedDataHandlerRegistry.BOOLEAN);
               private static final TrackedData<Boolean> HIDE_ARMOR = DataTracker.registerData(HelperEntity.class, TrackedDataHandlerRegistry.BOOLEAN);
+              private static final TrackedData<Boolean> KNOCKED_OUT = DataTracker.registerData(HelperEntity.class, TrackedDataHandlerRegistry.BOOLEAN);
 
               private final SimpleInventory storage = new SimpleInventory(STORAGE_SIZE);
               private final HelperEquipmentInventory equipmentInventory = new HelperEquipmentInventory(this);
@@ -1749,6 +1764,8 @@ jobs:
               private Vec3d lastMoveCheckPos = null;
               private int stuckTicks = 0;
               private int stuckCheckTicker = 0;
+              private int obstacleCooldown = 0;
+              private int scaffoldCooldown = 0;
 
               @Nullable
               private UUID followTargetUuid = null;
@@ -1763,6 +1780,10 @@ jobs:
               private int combatTimeout = 0;
               private int returnTimeout = 0;
               private int savedToolSlot = -1;
+              private int rangedCooldown = 0;
+              private int shieldRaisedTicks = 0;
+              private int potionCooldown = 0;
+              private int knockoutParticleTicker = 0;
 
               private int mineRadius = 4;
               private int actionCooldown = 0;
@@ -1792,6 +1813,7 @@ jobs:
                   builder.add(SKIN_ID, HelperSkinRegistry.DEFAULT_ID);
                   builder.add(SLIM_SKIN, false);
                   builder.add(HIDE_ARMOR, false);
+                  builder.add(KNOCKED_OUT, false);
               }
 
               public static DefaultAttributeContainer.Builder createHelperAttributes() {
@@ -2135,11 +2157,36 @@ jobs:
                       this.setHomePos(this.getBlockPos());
                   }
 
+                  if (this.getY() < world.getBottomY() - 8) {
+                      rescueFromVoid(world);
+                  }
+
                   if (this.actionCooldown > 0) this.actionCooldown--;
                   if (this.notifyCooldown > 0) this.notifyCooldown--;
                   if (this.teleportCooldown > 0) this.teleportCooldown--;
                   if (this.eatCooldown > 0) this.eatCooldown--;
                   if (this.torchCooldown > 0) this.torchCooldown--;
+                  if (this.rangedCooldown > 0) this.rangedCooldown--;
+                  if (this.potionCooldown > 0) this.potionCooldown--;
+                  if (this.obstacleCooldown > 0) this.obstacleCooldown--;
+                  if (this.scaffoldCooldown > 0) this.scaffoldCooldown--;
+                  if (this.shieldRaisedTicks > 0) {
+                      this.shieldRaisedTicks--;
+                      if (this.shieldRaisedTicks == 0 && this.isUsingItem() && this.getActiveHand() == Hand.OFF_HAND) {
+                          this.stopUsingItem();
+                      }
+                  }
+
+                  this.panelSyncTicker++;
+                  if (this.panelSyncTicker >= 10) {
+                      this.panelSyncTicker = 0;
+                      syncOpenPanels(world);
+                  }
+
+                  if (this.isKnockedOut()) {
+                      tickKnockout(world);
+                      return;
+                  }
 
                   this.regenTicker++;
                   if (this.regenTicker >= 40) {
@@ -2155,12 +2202,6 @@ jobs:
                       tickPickupItems(world);
                   }
 
-                  this.panelSyncTicker++;
-                  if (this.panelSyncTicker >= 10) {
-                      this.panelSyncTicker = 0;
-                      syncOpenPanels(world);
-                  }
-
                   this.armorTicker++;
                   if (this.armorTicker >= 20) {
                       this.armorTicker = 0;
@@ -2173,9 +2214,12 @@ jobs:
                       tickAreaBorderParticles(world);
                   }
 
-                  if (this.getHealth() < this.getMaxHealth() * 0.35f && this.eatCooldown <= 0) {
-                      tickAutoEat(world);
+                  tickUnderWaterSurvival(world);
+                  tickFireLavaSurvival(world);
+                  if (this.eatCooldown <= 0 || this.getHealth() < this.getMaxHealth() * 0.15f) {
+                      tickAutoEatAndPotions(world);
                   }
+                  tickOffhandManager(world);
 
                   if (this.task == HelperTask.CHUNKLOAD) {
                       ChunkLoadManager.updateChunks(world, this.getUuid(), this.getChunkPos(), 1);
@@ -2192,7 +2236,8 @@ jobs:
                       if (bodyguardTarget != null) {
                           enterCombat(bodyguardTarget);
                       } else if (this.task != HelperTask.FIGHT) {
-                          LivingEntity closeThreat = findCloseHostileThreat(world, 6.0);
+                          double range = hasRangedWeaponAndArrows() ? 16.0 : 6.5;
+                          LivingEntity closeThreat = findCloseHostileThreat(world, range);
                           if (closeThreat != null) {
                               enterCombat(closeThreat);
                           }
@@ -2273,8 +2318,26 @@ jobs:
                   }
 
                   ServerPlayerEntity owner = world.getServer().getPlayerManager().getPlayer(this.followTargetUuid);
-                  if (owner == null || !owner.isAlive() || owner.isSpectator() || owner.getEntityWorld() != world) {
+                  if (owner == null || !owner.isAlive() || owner.isSpectator()) {
                       this.getNavigation().stop();
+                      return;
+                  }
+
+                  ServerWorld ownerWorld = owner.getEntityWorld();
+                  if (ownerWorld != world) {
+                      if (this.autoTeleport && this.teleportCooldown <= 0) {
+                          BlockPos safePos = findSafeTeleportPos(ownerWorld, owner.getBlockPos());
+                          BlockPos dest = safePos != null ? safePos : owner.getBlockPos();
+                          this.teleport(ownerWorld, dest.getX() + 0.5, dest.getY(), dest.getZ() + 0.5, Set.of(), owner.getYaw(), 0.0f, false);
+                          HelperEntity moved = HelperNetworking.findHelperByUuid(world.getServer(), this.getUuid());
+                          if (moved != null) {
+                              moved.setFollowTarget(owner.getUuid());
+                              moved.setHomePos(dest);
+                              moved.teleportCooldown = 40;
+                              HelperNetworking.syncSkinToTracking(moved);
+                          }
+                          owner.sendMessage(Text.literal("§a[" + getHelperLabel() + "] §fПрошёл за вами через портал!"), true);
+                      }
                       return;
                   }
 
@@ -2355,31 +2418,21 @@ jobs:
           cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
 
               private void tickFight(ServerWorld world) {
-                  Box searchBox = new Box(this.homePos).expand(16.0);
-                  List<HostileEntity> hostiles = world.getEntitiesByClass(
-                          HostileEntity.class,
+                  Box searchBox = new Box(this.homePos).expand(22.0, 14.0, 22.0);
+                  List<MobEntity> mobs = world.getEntitiesByClass(
+                          MobEntity.class,
                           searchBox,
-                          entity -> isValidCombatTarget(entity) && !isPrimedCreeper(entity)
+                          entity -> isValidCombatTarget(entity)
+                                  && isHostileMob(entity)
+                                  && (!isPrimedCreeper(entity) || (hasRangedWeaponAndArrows() && this.squaredDistanceTo(entity) >= 56.25))
                   );
 
-                  HostileEntity target = hostiles.stream()
+                  LivingEntity target = mobs.stream()
                           .min(Comparator.comparingDouble(this::squaredDistanceTo))
                           .orElse(null);
 
                   if (target != null) {
-                      equipBestWeaponFromStorage();
-                      this.getLookControl().lookAt(target, 30.0f, 30.0f);
-                      double distSq = this.squaredDistanceTo(target);
-                      if (distSq <= 6.76) {
-                          this.getNavigation().stop();
-                          if (this.actionCooldown <= 0) {
-                              this.swingHand(Hand.MAIN_HAND);
-                              this.tryAttack(world, target);
-                              this.actionCooldown = 14;
-                          }
-                      } else {
-                          this.getNavigation().startMovingTo(target, 1.15);
-                      }
+                      engageCombatTarget(world, target);
                   } else if (this.squaredDistanceTo(Vec3d.ofBottomCenter(this.homePos)) > 16.0) {
                       this.getNavigation().startMovingTo(this.homePos.getX() + 0.5, this.homePos.getY(), this.homePos.getZ() + 0.5, 1.0);
                   }
@@ -2424,48 +2477,55 @@ jobs:
                       this.lastMoveCheckPos = null;
 
                       if (this.actionCooldown <= 0) {
-                          if (this.sealFluids && sealNearbyFluids(world, targetPos)) {
-                              this.actionCooldown = 6;
-                              return;
-                          }
-
-                          BlockState state = world.getBlockState(targetPos);
-                          if (!protectLowDurabilityMainHand(world)) {
-                              return;
-                          }
-                          equipBestUsableToolForBlock(state);
-                          Block prevBlock = state.getBlock();
-                          Identifier prevId = Registries.BLOCK.getId(prevBlock);
-
-                          List<ItemStack> drops = Block.getDroppedStacks(state, world, targetPos, null, this, this.getMainHandStack());
-                          this.swingHand(Hand.MAIN_HAND);
-                          world.breakBlock(targetPos, false, this);
-                          damageMainHandTool(world);
-
-                          for (ItemStack drop : drops) {
-                              ItemStack leftover = this.storage.addStack(drop);
-                              if (!leftover.isEmpty()) {
-                                  Block.dropStack(world, targetPos, leftover);
-                              }
-                          }
-
-                          if ("vein".equals(this.mineMode) && (isOreBlock(prevId) || this.mineFilter.contains(prevId))) {
-                              expandVein(world, targetPos, prevBlock);
-                          }
-                          if ("stair".equals(this.mineMode)) {
-                              ensureStairStep(world, targetPos);
-                          }
-                          if (this.autoTorch && ("tunnel".equals(this.mineMode) || "stair".equals(this.mineMode))) {
-                              tickAutoTorch(world, true);
-                          }
-
-                          boolean hasTool = !this.getMainHandStack().isEmpty();
-                          this.actionCooldown = hasTool ? 10 : 20;
+                          mineBlockDirect(world, targetPos, true);
                       }
                   } else {
-                      this.getNavigation().startMovingTo(center.x, targetPos.getY(), center.z, 1.05);
-                      handleMiningStuck(world, targetPos);
+                      this.getNavigation().startMovingTo(center.x, targetPos.getY(), center.z, 1.12);
+                      tickMiningMovementAssist(world, targetPos);
                   }
+              }
+
+              private boolean mineBlockDirect(ServerWorld world, BlockPos targetPos, boolean runModeExtras) {
+                  if (this.sealFluids && sealNearbyFluids(world, targetPos)) {
+                      this.actionCooldown = 6;
+                      return false;
+                  }
+
+                  BlockState state = world.getBlockState(targetPos);
+                  if (!protectLowDurabilityMainHand(world)) {
+                      return false;
+                  }
+                  equipBestUsableToolForBlock(state);
+                  Block prevBlock = state.getBlock();
+                  Identifier prevId = Registries.BLOCK.getId(prevBlock);
+
+                  List<ItemStack> drops = Block.getDroppedStacks(state, world, targetPos, null, this, this.getMainHandStack());
+                  this.swingHand(Hand.MAIN_HAND);
+                  world.breakBlock(targetPos, false, this);
+                  damageMainHandTool(world);
+
+                  for (ItemStack drop : drops) {
+                      ItemStack leftover = this.storage.addStack(drop);
+                      if (!leftover.isEmpty()) {
+                          Block.dropStack(world, targetPos, leftover);
+                      }
+                  }
+
+                  if (runModeExtras) {
+                      if ("vein".equals(this.mineMode) && (isOreBlock(prevId) || this.mineFilter.contains(prevId))) {
+                          expandVein(world, targetPos, prevBlock);
+                      }
+                      if ("stair".equals(this.mineMode)) {
+                          ensureStairStep(world, targetPos);
+                      }
+                      if (this.autoTorch && ("tunnel".equals(this.mineMode) || "stair".equals(this.mineMode))) {
+                          tickAutoTorch(world, true);
+                      }
+                  }
+
+                  boolean hasTool = !this.getMainHandStack().isEmpty();
+                  this.actionCooldown = hasTool ? 9 : 18;
+                  return true;
               }
           EOF
 
@@ -2805,6 +2865,32 @@ jobs:
 
               @Override
               public boolean damage(ServerWorld world, DamageSource source, float amount) {
+                  boolean bypasses = source.isIn(DamageTypeTags.BYPASSES_INVULNERABILITY);
+                  if (this.isKnockedOut()) {
+                      return bypasses && super.damage(world, source, amount);
+                  }
+
+                  if (!bypasses && this.shieldRaisedTicks > 0 && this.getOffHandStack().isOf(Items.SHIELD)) {
+                      if (source.isIn(DamageTypeTags.IS_PROJECTILE)) {
+                          playVanillaSound(world, "item.shield.block", 1.0f, 0.9f + this.random.nextFloat() * 0.2f);
+                          damageOffhandItem(world, 1);
+                          return false;
+                      }
+                      if (source.isIn(DamageTypeTags.IS_EXPLOSION)) {
+                          playVanillaSound(world, "item.shield.block", 1.0f, 0.85f);
+                          damageOffhandItem(world, Math.max(1, (int) Math.ceil(amount * 0.5f)));
+                          amount *= 0.15f;
+                      }
+                  }
+
+                  if (!bypasses && amount >= this.getHealth()) {
+                      if (tryTriggerTotem(world)) {
+                          return false;
+                      }
+                      enterKnockout(world);
+                      return false;
+                  }
+
                   boolean damaged = super.damage(world, source, amount);
                   if (damaged && source.getAttacker() instanceof LivingEntity attacker && isValidCombatTarget(attacker)) {
                       enterCombat(attacker);
@@ -2818,6 +2904,25 @@ jobs:
                   if (this.getEntityWorld().isClient()) return ActionResult.SUCCESS;
 
                   ItemStack playerStack = player.getStackInHand(hand);
+                  if (this.isKnockedOut()) {
+                      if (playerStack.isOf(Items.GOLDEN_APPLE) || playerStack.isOf(Items.ENCHANTED_GOLDEN_APPLE)) {
+                          boolean enchanted = playerStack.isOf(Items.ENCHANTED_GOLDEN_APPLE);
+                          if (!player.isCreative()) {
+                              playerStack.decrement(1);
+                          }
+                          if (this.getEntityWorld() instanceof ServerWorld sw) {
+                              resurrectFromKnockout(sw, enchanted);
+                          }
+                          player.sendMessage(Text.literal("§a[" + getHelperLabel() + "] §fВоскрешён! Все 100 слотов сохранены."), false);
+                          return ActionResult.SUCCESS;
+                      }
+                      player.sendMessage(Text.literal("§c[" + getHelperLabel() + "] §fВ нокауте! ПКМ золотым яблоком для воскрешения."), false);
+                      if (player instanceof ServerPlayerEntity serverPlayer) {
+                          this.openInventoryScreen(serverPlayer);
+                      }
+                      return ActionResult.SUCCESS;
+                  }
+
                   if (player.isSneaking() && playerStack.isEmpty()) {
                       HelperTask next = this.task.next();
                       if (next == HelperTask.FOLLOW) {
@@ -2863,8 +2968,174 @@ jobs:
                   return !(entity instanceof PlayerEntity) && !(entity instanceof HelperEntity);
               }
 
+              private boolean isHostileMob(LivingEntity entity) {
+                  return entity instanceof HostileEntity
+                          || entity instanceof GhastEntity
+                          || entity instanceof PhantomEntity
+                          || entity instanceof ShulkerEntity;
+              }
+
+              private boolean isFlyingOrPriorityRanged(LivingEntity entity) {
+                  return entity instanceof GhastEntity
+                          || entity instanceof PhantomEntity
+                          || entity instanceof ShulkerEntity
+                          || entity instanceof AbstractSkeletonEntity
+                          || entity instanceof CreeperEntity
+                          || entity instanceof WitchEntity
+                          || entity instanceof PillagerEntity
+                          || entity instanceof BreezeEntity;
+              }
+
               private boolean isPrimedCreeper(LivingEntity entity) {
                   return entity instanceof CreeperEntity creeper && (creeper.getFuseSpeed() > 0 || creeper.isIgnited());
+              }
+
+              private boolean isRangedWeapon(ItemStack stack) {
+                  return stack.isOf(Items.BOW) || stack.isOf(Items.CROSSBOW);
+              }
+
+              private boolean isArrowItem(ItemStack stack) {
+                  return stack.isOf(Items.ARROW) || stack.isOf(Items.TIPPED_ARROW) || stack.isOf(Items.SPECTRAL_ARROW);
+              }
+
+              private int findRangedWeaponSlot() {
+                  if (isRangedWeapon(this.getMainHandStack())) {
+                      return 100;
+                  }
+                  int crossbow = -1;
+                  for (int i = 0; i < this.storage.size(); i++) {
+                      ItemStack st = this.storage.getStack(i);
+                      if (st.isOf(Items.BOW) && isToolUsable(st)) {
+                          return i;
+                      }
+                      if (st.isOf(Items.CROSSBOW) && isToolUsable(st) && crossbow < 0) {
+                          crossbow = i;
+                      }
+                  }
+                  return crossbow;
+              }
+
+              private int findArrowSlot() {
+                  if (isArrowItem(this.getOffHandStack())) {
+                      return 100;
+                  }
+                  for (int i = 0; i < this.storage.size(); i++) {
+                      if (isArrowItem(this.storage.getStack(i))) {
+                          return i;
+                      }
+                  }
+                  return -1;
+              }
+
+              private boolean hasRangedWeaponAndArrows() {
+                  return findRangedWeaponSlot() >= 0 && findArrowSlot() >= 0;
+              }
+
+              private void equipBestRangedWeapon() {
+                  if (isRangedWeapon(this.getMainHandStack()) && isToolUsable(this.getMainHandStack())) {
+                      return;
+                  }
+                  int slot = findRangedWeaponSlot();
+                  if (slot >= 0 && slot < this.storage.size()) {
+                      swapMainHandWithStorage(slot);
+                  }
+              }
+
+              private boolean shootRangedAttack(ServerWorld world, LivingEntity target) {
+                  equipBestRangedWeapon();
+                  ItemStack weapon = this.getMainHandStack();
+                  if (!isRangedWeapon(weapon)) {
+                      return false;
+                  }
+                  int arrowSlot = findArrowSlot();
+                  if (arrowSlot < 0) {
+                      return false;
+                  }
+                  ItemStack arrowSrc = arrowSlot == 100 ? this.getOffHandStack() : this.storage.getStack(arrowSlot);
+                  ItemStack singleArrow = arrowSrc.copy();
+                  singleArrow.setCount(1);
+
+                  boolean isCrossbow = weapon.isOf(Items.CROSSBOW);
+                  ArrowEntity arrow = new ArrowEntity(world, this, singleArrow, weapon.copy());
+                  if (arrowSrc.isOf(Items.SPECTRAL_ARROW)) {
+                      arrow.addEffect(new StatusEffectInstance(StatusEffects.GLOWING, 200, 0));
+                  }
+
+                  double dx = target.getX() - this.getX();
+                  double dy = target.getBodyY(0.5) - arrow.getY();
+                  double dz = target.getZ() - this.getZ();
+                  double horizDist = Math.sqrt(dx * dx + dz * dz);
+                  float power = isCrossbow ? 2.15f : 1.85f;
+                  double arc = isCrossbow ? (horizDist * 0.06) : (horizDist * 0.16);
+                  arrow.setVelocity(dx, dy + arc, dz, power, isCrossbow ? 2.0f : 3.2f);
+                  arrow.setDamage(isCrossbow ? 4.5 : 3.2);
+                  arrow.setCritical(true);
+                  world.spawnEntity(arrow);
+
+                  arrowSrc.decrement(1);
+                  if (arrowSrc.isEmpty()) {
+                      if (arrowSlot == 100) {
+                          this.equipStack(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
+                      } else {
+                          this.storage.setStack(arrowSlot, ItemStack.EMPTY);
+                      }
+                  }
+                  this.storage.markDirty();
+                  damageMainHandTool(world);
+                  this.swingHand(Hand.MAIN_HAND);
+                  playVanillaSound(world, isCrossbow ? "item.crossbow.shoot" : "entity.arrow.shoot", 1.0f, 1.0f / (this.random.nextFloat() * 0.4f + 0.8f));
+                  this.rangedCooldown = isCrossbow ? 28 : 22;
+                  return true;
+              }
+
+              private void engageCombatTarget(ServerWorld world, LivingEntity target) {
+                  this.getLookControl().lookAt(target, 30.0f, 30.0f);
+                  double distSq = this.squaredDistanceTo(target);
+                  boolean flying = target instanceof GhastEntity || target instanceof PhantomEntity || target instanceof ShulkerEntity;
+                  boolean useRanged = hasRangedWeaponAndArrows()
+                          && (flying || distSq > 25.0 || target instanceof CreeperEntity);
+
+                  if (useRanged) {
+                      if (target instanceof CreeperEntity && distSq < 56.25) {
+                          stepAwayFrom(target, 7.0, 1.3);
+                      } else if (distSq > 400.0 && !flying) {
+                          this.getNavigation().startMovingTo(target, 1.15);
+                      } else {
+                          this.getNavigation().stop();
+                      }
+                      if (this.rangedCooldown <= 0 && this.canSee(target)) {
+                          shootRangedAttack(world, target);
+                          this.combatTimeout = 220;
+                      }
+                      return;
+                  }
+
+                  if (isPrimedCreeper(target)) {
+                      stepAwayFrom(target, 9.0, 1.45);
+                      return;
+                  }
+
+                  equipBestWeaponFromStorage();
+                  if (distSq <= 6.76) {
+                      this.getNavigation().stop();
+                      if (this.actionCooldown <= 0) {
+                          this.swingHand(Hand.MAIN_HAND);
+                          this.tryAttack(world, target);
+                          this.actionCooldown = 14;
+                          this.combatTimeout = 220;
+                      }
+                  } else {
+                      this.getNavigation().startMovingTo(target, 1.25);
+                  }
+              }
+
+              private void stepAwayFrom(Entity threat, double distance, double speed) {
+                  Vec3d away = new Vec3d(this.getX() - threat.getX(), 0.0, this.getZ() - threat.getZ());
+                  if (away.lengthSquared() < 0.001) {
+                      away = new Vec3d(1.0, 0.0, 0.0);
+                  }
+                  away = away.normalize();
+                  this.getNavigation().startMovingTo(this.getX() + away.x * distance, this.getY(), this.getZ() + away.z * distance, speed);
               }
 
               private boolean tickFleeCreeper(ServerWorld world) {
@@ -2880,13 +3151,10 @@ jobs:
                   if (nearest == null) {
                       return false;
                   }
-
-                  Vec3d away = new Vec3d(this.getX() - nearest.getX(), 0.0, this.getZ() - nearest.getZ());
-                  if (away.lengthSquared() < 0.001) {
-                      away = new Vec3d(1.0, 0.0, 0.0);
+                  if (hasRangedWeaponAndArrows() && this.squaredDistanceTo(nearest) >= 49.0) {
+                      return false;
                   }
-                  away = away.normalize();
-                  this.getNavigation().startMovingTo(this.getX() + away.x * 9.0, this.getY(), this.getZ() + away.z * 9.0, 1.45);
+                  stepAwayFrom(nearest, 9.0, 1.45);
                   return true;
               }
 
@@ -2914,7 +3182,7 @@ jobs:
                   LivingEntity attacker = owner.getAttacker();
                   if (attacker != null
                           && isValidCombatTarget(attacker)
-                          && !isPrimedCreeper(attacker)
+                          && (!isPrimedCreeper(attacker) || hasRangedWeaponAndArrows())
                           && (owner.age - owner.getLastAttackedTime()) <= 100
                           && attacker.squaredDistanceTo(owner) <= 400.0) {
                       return attacker;
@@ -2924,18 +3192,22 @@ jobs:
 
               @Nullable
               private LivingEntity findCloseHostileThreat(ServerWorld world, double range) {
-                  List<HostileEntity> hostiles = world.getEntitiesByClass(
-                          HostileEntity.class,
-                          this.getBoundingBox().expand(range, 3.0, range),
-                          h -> isValidCombatTarget(h) && !isPrimedCreeper(h)
+                  List<MobEntity> mobs = world.getEntitiesByClass(
+                          MobEntity.class,
+                          this.getBoundingBox().expand(range, 10.0, range),
+                          m -> isValidCombatTarget(m)
+                                  && isHostileMob(m)
+                                  && (!isPrimedCreeper(m) || (hasRangedWeaponAndArrows() && this.squaredDistanceTo(m) >= 49.0))
                   );
-                  return hostiles.stream()
+                  boolean rangedReady = hasRangedWeaponAndArrows();
+                  return mobs.stream()
+                          .filter(m -> rangedReady ? (this.squaredDistanceTo(m) <= 64.0 || isFlyingOrPriorityRanged(m)) : this.squaredDistanceTo(m) <= 42.25)
                           .min(Comparator.comparingDouble(this::squaredDistanceTo))
                           .orElse(null);
               }
 
               private void enterCombat(LivingEntity target) {
-                  if (isPrimedCreeper(target)) {
+                  if (isPrimedCreeper(target) && !hasRangedWeaponAndArrows()) {
                       return;
                   }
                   if (this.combatTargetUuid == null && !this.returningFromCombat) {
@@ -2943,8 +3215,8 @@ jobs:
                   }
                   this.returningFromCombat = false;
                   this.combatTargetUuid = target.getUuid();
-                  this.combatTimeout = 200;
-                  if (this.savedToolSlot == -1) {
+                  this.combatTimeout = 220;
+                  if (this.savedToolSlot == -1 && !isRangedWeapon(this.getMainHandStack())) {
                       int swapped = equipBestWeaponFromStorage();
                       if (swapped >= 0) {
                           this.savedToolSlot = swapped;
@@ -2953,10 +3225,11 @@ jobs:
               }
 
               private void exitCombat(ServerWorld world) {
-                  LivingEntity nextThreat = findCloseHostileThreat(world, 7.0);
+                  double range = hasRangedWeaponAndArrows() ? 16.0 : 7.0;
+                  LivingEntity nextThreat = findCloseHostileThreat(world, range);
                   if (nextThreat != null) {
                       this.combatTargetUuid = nextThreat.getUuid();
-                      this.combatTimeout = 200;
+                      this.combatTimeout = 220;
                       return;
                   }
                   this.combatTargetUuid = null;
@@ -2976,26 +3249,14 @@ jobs:
                   Entity entity = this.combatTargetUuid != null ? world.getEntity(this.combatTargetUuid) : null;
                   if (!(entity instanceof LivingEntity target)
                           || !isValidCombatTarget(target)
-                          || isPrimedCreeper(target)
-                          || this.squaredDistanceTo(target) > 576.0
+                          || (isPrimedCreeper(target) && !hasRangedWeaponAndArrows())
+                          || this.squaredDistanceTo(target) > 625.0
                           || this.combatTimeout <= 0) {
                       exitCombat(world);
                       return;
                   }
                   this.combatTimeout--;
-                  this.getLookControl().lookAt(target, 30.0f, 30.0f);
-                  double distSq = this.squaredDistanceTo(target);
-                  if (distSq <= 6.76) {
-                      this.getNavigation().stop();
-                      if (this.actionCooldown <= 0) {
-                          this.swingHand(Hand.MAIN_HAND);
-                          this.tryAttack(world, target);
-                          this.actionCooldown = 14;
-                          this.combatTimeout = 200;
-                      }
-                  } else {
-                      this.getNavigation().startMovingTo(target, 1.25);
-                  }
+                  engageCombatTarget(world, target);
               }
           EOF
 
@@ -3005,13 +3266,41 @@ jobs:
           set -e
           cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
 
-              private void tickAutoEat(ServerWorld world) {
+              private void playVanillaSound(ServerWorld world, String id, float volume, float pitch) {
+                  SoundEvent se = Registries.SOUND_EVENT.get(Identifier.ofVanilla(id));
+                  if (se != null) {
+                      world.playSound(null, this.getX(), this.getY(), this.getZ(), se, SoundCategory.NEUTRAL, volume, pitch);
+                  }
+              }
+
+              private void tickAutoEatAndPotions(ServerWorld world) {
+                  float hpRatio = this.getHealth() / Math.max(1.0f, this.getMaxHealth());
+                  if (hpRatio >= 0.95f) {
+                      return;
+                  }
+
+                  if (hpRatio < 0.15f) {
+                      if (tryEatGoldenApple(world)) {
+                          this.eatCooldown = 25;
+                          return;
+                      }
+                      if (tryDrinkPotionWithEffect(world, StatusEffects.INSTANT_HEALTH)) {
+                          this.eatCooldown = 25;
+                          return;
+                      }
+                  }
+
+                  if (this.eatCooldown > 0) {
+                      return;
+                  }
+
                   int bestSlot = -1;
                   int bestNutrition = 0;
 
                   for (int slot = 0; slot < this.storage.size(); slot++) {
                       ItemStack stack = this.storage.getStack(slot);
-                      if (stack.isEmpty() || isUnsafeFood(stack)) {
+                      if (stack.isEmpty() || isUnsafeFood(stack)
+                              || stack.isOf(Items.GOLDEN_APPLE) || stack.isOf(Items.ENCHANTED_GOLDEN_APPLE)) {
                           continue;
                       }
                       FoodComponent food = stack.get(DataComponentTypes.FOOD);
@@ -3026,20 +3315,225 @@ jobs:
                   }
 
                   ItemStack foodStack = this.storage.getStack(bestSlot);
-                  float healAmount = Math.max(4.0f, bestNutrition * 1.25f);
-                  this.heal(healAmount);
+                  float mult = hpRatio < 0.55f ? 1.6f : 1.25f;
+                  this.heal(Math.max(3.5f, bestNutrition * mult));
                   foodStack.decrement(1);
                   if (foodStack.isEmpty()) {
                       this.storage.setStack(bestSlot, ItemStack.EMPTY);
                   }
                   this.storage.markDirty();
-                  this.eatCooldown = 40;
+                  this.eatCooldown = hpRatio < 0.55f ? 16 : 30;
 
-                  SoundEvent eatSound = Registries.SOUND_EVENT.get(Identifier.ofVanilla("entity.generic.eat"));
-                  if (eatSound != null) {
-                      world.playSound(null, this.getX(), this.getY(), this.getZ(), eatSound, SoundCategory.NEUTRAL, 0.8f, 1.0f);
+                  playVanillaSound(world, "entity.generic.eat", 0.8f, 1.0f);
+                  world.spawnParticles(ParticleTypes.HEART, this.getX(), this.getY() + 1.5, this.getZ(), 2, 0.25, 0.2, 0.25, 0.05);
+              }
+
+              private boolean tryEatGoldenApple(ServerWorld world) {
+                  int slot = findItemInStorage(Items.GOLDEN_APPLE);
+                  boolean enchanted = false;
+                  if (slot < 0) {
+                      slot = findItemInStorage(Items.ENCHANTED_GOLDEN_APPLE);
+                      enchanted = slot >= 0;
                   }
-                  world.spawnParticles(ParticleTypes.HEART, this.getX(), this.getY() + 1.5, this.getZ(), 3, 0.3, 0.2, 0.3, 0.05);
+                  if (slot < 0) {
+                      return false;
+                  }
+                  ItemStack st = this.storage.getStack(slot);
+                  st.decrement(1);
+                  if (st.isEmpty()) {
+                      this.storage.setStack(slot, ItemStack.EMPTY);
+                  }
+                  this.storage.markDirty();
+
+                  if (enchanted) {
+                      this.heal(16.0f);
+                      this.addStatusEffect(new StatusEffectInstance(StatusEffects.REGENERATION, 400, 1));
+                      this.addStatusEffect(new StatusEffectInstance(StatusEffects.RESISTANCE, 6000, 0));
+                      this.addStatusEffect(new StatusEffectInstance(StatusEffects.FIRE_RESISTANCE, 6000, 0));
+                      this.addStatusEffect(new StatusEffectInstance(StatusEffects.ABSORPTION, 2400, 3));
+                  } else {
+                      this.heal(8.0f);
+                      this.addStatusEffect(new StatusEffectInstance(StatusEffects.REGENERATION, 100, 1));
+                      this.addStatusEffect(new StatusEffectInstance(StatusEffects.ABSORPTION, 2400, 0));
+                  }
+                  playVanillaSound(world, "entity.generic.eat", 1.0f, 1.0f);
+                  world.spawnParticles(ParticleTypes.HEART, this.getX(), this.getY() + 1.5, this.getZ(), 5, 0.35, 0.25, 0.35, 0.05);
+                  return true;
+              }
+
+              private void tickFireLavaSurvival(ServerWorld world) {
+                  if ((this.isOnFire() || this.isInLava()) && !this.hasStatusEffect(StatusEffects.FIRE_RESISTANCE) && this.potionCooldown <= 0) {
+                      if (tryDrinkPotionWithEffect(world, StatusEffects.FIRE_RESISTANCE)) {
+                          this.potionCooldown = 40;
+                      }
+                  }
+              }
+
+              private void tickUnderWaterSurvival(ServerWorld world) {
+                  if (!this.isSubmergedInWater()) {
+                      return;
+                  }
+                  if (this.getAir() < (this.getMaxAir() * 2) / 3) {
+                      if (!this.hasStatusEffect(StatusEffects.WATER_BREATHING) && this.potionCooldown <= 0) {
+                          if (tryDrinkPotionWithEffect(world, StatusEffects.WATER_BREATHING)) {
+                              this.potionCooldown = 40;
+                              return;
+                          }
+                      }
+                      Vec3d vel = this.getVelocity();
+                      this.setVelocity(vel.x, Math.max(vel.y, 0.14), vel.z);
+                      this.getJumpControl().setActive();
+                  }
+              }
+
+              private boolean tryDrinkPotionWithEffect(ServerWorld world, net.minecraft.registry.entry.RegistryEntry<net.minecraft.entity.effect.StatusEffect> wanted) {
+                  for (int i = 0; i < this.storage.size(); i++) {
+                      ItemStack stack = this.storage.getStack(i);
+                      if (stack.isEmpty() || (!stack.isOf(Items.POTION) && !stack.isOf(Items.SPLASH_POTION))) {
+                          continue;
+                      }
+                      PotionContentsComponent contents = stack.get(DataComponentTypes.POTION_CONTENTS);
+                      if (contents == null) {
+                          continue;
+                      }
+                      boolean matches = false;
+                      for (StatusEffectInstance eff : contents.getEffects()) {
+                          if (eff.getEffectType().equals(wanted)) {
+                              matches = true;
+                              break;
+                          }
+                      }
+                      if (!matches) {
+                          continue;
+                      }
+                      boolean wasRegularPotion = stack.isOf(Items.POTION);
+                      for (StatusEffectInstance eff : contents.getEffects()) {
+                          if (eff.getEffectType().equals(StatusEffects.INSTANT_HEALTH)) {
+                              this.heal(4.0f * (1 << eff.getAmplifier()));
+                          } else {
+                              this.addStatusEffect(new StatusEffectInstance(eff));
+                          }
+                      }
+                      stack.decrement(1);
+                      if (stack.isEmpty()) {
+                          this.storage.setStack(i, ItemStack.EMPTY);
+                      }
+                      if (wasRegularPotion) {
+                          this.storage.addStack(new ItemStack(Items.GLASS_BOTTLE));
+                      }
+                      this.storage.markDirty();
+                      playVanillaSound(world, "entity.generic.drink", 0.9f, 1.0f);
+                      return true;
+                  }
+                  return false;
+              }
+
+              private void tickOffhandManager(ServerWorld world) {
+                  float hpRatio = this.getHealth() / Math.max(1.0f, this.getMaxHealth());
+                  int totemSlot = findItemInStorage(Items.TOTEM_OF_UNDYING);
+                  int shieldSlot = findShieldInStorage();
+                  ItemStack off = this.getOffHandStack();
+
+                  if (hpRatio < 0.35f) {
+                      if (!off.isOf(Items.TOTEM_OF_UNDYING) && totemSlot >= 0) {
+                          swapOffhandWithStorage(totemSlot);
+                          return;
+                      }
+                  }
+
+                  boolean shieldThreat = hasShieldThreat(world);
+                  if (shieldThreat && hpRatio >= 0.35f) {
+                      if (!off.isOf(Items.SHIELD) && shieldSlot >= 0) {
+                          swapOffhandWithStorage(shieldSlot);
+                          off = this.getOffHandStack();
+                      }
+                      if (off.isOf(Items.SHIELD)) {
+                          if (!this.isUsingItem()) {
+                              this.setCurrentHand(Hand.OFF_HAND);
+                          }
+                          this.shieldRaisedTicks = 12;
+                      }
+                      return;
+                  }
+
+                  if (off.isEmpty() && totemSlot >= 0) {
+                      swapOffhandWithStorage(totemSlot);
+                  } else if (off.isOf(Items.SHIELD) && !shieldThreat && totemSlot >= 0 && hpRatio < 0.85f) {
+                      swapOffhandWithStorage(totemSlot);
+                  }
+              }
+
+              private boolean hasShieldThreat(ServerWorld world) {
+                  Box projBox = this.getBoundingBox().expand(10.0, 5.0, 10.0);
+                  List<PersistentProjectileEntity> projectiles = world.getEntitiesByClass(
+                          PersistentProjectileEntity.class,
+                          projBox,
+                          p -> p.isAlive() && !p.isOnGround() && p.getOwner() != this && this.squaredDistanceTo(p) < 100.0
+                  );
+                  if (!projectiles.isEmpty()) {
+                      return true;
+                  }
+                  Box creeperBox = this.getBoundingBox().expand(9.5, 4.0, 9.5);
+                  List<CreeperEntity> creepers = world.getEntitiesByClass(
+                          CreeperEntity.class,
+                          creeperBox,
+                          c -> c.isAlive() && (c.getFuseSpeed() > 0 || c.isIgnited())
+                  );
+                  if (!creepers.isEmpty()) {
+                      return true;
+                  }
+                  Box shooterBox = this.getBoundingBox().expand(16.0, 6.0, 16.0);
+                  List<MobEntity> shooters = world.getEntitiesByClass(
+                          MobEntity.class,
+                          shooterBox,
+                          m -> m.isAlive() && (m instanceof AbstractSkeletonEntity || m instanceof PillagerEntity || m instanceof BreezeEntity)
+                                  && this.canSee(m)
+                  );
+                  return !shooters.isEmpty();
+              }
+
+              private int findItemInStorage(Item item) {
+                  for (int i = 0; i < this.storage.size(); i++) {
+                      if (this.storage.getStack(i).isOf(item)) {
+                          return i;
+                      }
+                  }
+                  return -1;
+              }
+
+              private int findShieldInStorage() {
+                  for (int i = 0; i < this.storage.size(); i++) {
+                      ItemStack st = this.storage.getStack(i);
+                      if (st.isOf(Items.SHIELD) && isToolUsable(st)) {
+                          return i;
+                      }
+                  }
+                  return -1;
+              }
+
+              private void swapOffhandWithStorage(int slot) {
+                  if (slot < 0 || slot >= this.storage.size()) {
+                      return;
+                  }
+                  ItemStack inOff = this.getOffHandStack().copy();
+                  ItemStack inSlot = this.storage.getStack(slot).copy();
+                  this.equipStack(EquipmentSlot.OFFHAND, inSlot);
+                  this.storage.setStack(slot, inOff);
+                  this.storage.markDirty();
+              }
+
+              private void damageOffhandItem(ServerWorld world, int amount) {
+                  ItemStack off = this.getOffHandStack();
+                  if (off.isEmpty() || !off.isDamageable()) {
+                      return;
+                  }
+                  int next = off.getDamage() + amount;
+                  if (next >= off.getMaxDamage()) {
+                      this.equipStack(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
+                      playVanillaSound(world, "entity.item.break", 0.8f, 1.0f);
+                  } else {
+                      off.setDamage(next);
+                  }
               }
 
               private boolean isUnsafeFood(ItemStack stack) {
@@ -3096,12 +3590,16 @@ jobs:
               }
 
               private int equipBestWeaponFromStorage() {
-                  double currentScore = getWeaponScore(this.getMainHandStack());
+                  double currentScore = isRangedWeapon(this.getMainHandStack()) ? 0.0 : getWeaponScore(this.getMainHandStack());
                   int bestSlot = -1;
                   double bestScore = currentScore;
 
                   for (int i = 0; i < this.storage.size(); i++) {
-                      double score = getWeaponScore(this.storage.getStack(i));
+                      ItemStack candidate = this.storage.getStack(i);
+                      if (isRangedWeapon(candidate)) {
+                          continue;
+                      }
+                      double score = getWeaponScore(candidate);
                       if (score > bestScore + 0.01) {
                           bestScore = score;
                           bestSlot = i;
@@ -3116,7 +3614,7 @@ jobs:
               }
 
               private double getWeaponScore(ItemStack stack) {
-                  if (stack.isEmpty()) {
+                  if (stack.isEmpty() || isRangedWeapon(stack)) {
                       return 0.0;
                   }
                   double[] dmg = new double[1];
@@ -3726,8 +4224,8 @@ jobs:
                           this.getSkinId(),
                           this.isSlimSkin(),
                           this.isArmorHidden(),
-                          this.task.name(),
-                          this.task.getDisplayName(),
+                          this.isKnockedOut() ? "KNOCKOUT" : this.task.name(),
+                          this.isKnockedOut() ? "В нокауте" : this.task.getDisplayName(),
                           this.getHealth(),
                           this.getMaxHealth(),
                           countUsedStorageSlots(),
@@ -3764,7 +4262,7 @@ jobs:
                           this.getSkinId(),
                           this.isSlimSkin(),
                           this.isArmorHidden(),
-                          this.task.name(),
+                          this.isKnockedOut() ? "KNOCKOUT" : this.task.name(),
                           this.getHealth(),
                           this.getMaxHealth(),
                           countUsedStorageSlots(),
@@ -4045,8 +4543,282 @@ jobs:
                           this.discard();
                           player.sendMessage(Text.literal("§cПомощник '§e" + name + "§c' удалён."), false);
                       }
+                      case "resurrect" -> {
+                          if (!this.isKnockedOut()) {
+                              this.lastGuiStatus = "Помощник не в нокауте";
+                          } else {
+                              int apple = consumePlayerGoldenApple(player);
+                              if (apple > 0) {
+                                  resurrectFromKnockout(player.getEntityWorld(), apple == 2);
+                              } else {
+                                  this.lastGuiStatus = "Нужно золотое яблоко в вашем инвентаре!";
+                              }
+                          }
+                      }
                       default -> {
                       }
+                  }
+              }
+          EOF
+
+      - name: Block 24f - HelperEntity (Knockout, Totem & Smart Mining)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              public boolean isKnockedOut() {
+                  return this.dataTracker.get(KNOCKED_OUT);
+              }
+
+              public void setKnockedOut(boolean knockedOut) {
+                  this.dataTracker.set(KNOCKED_OUT, knockedOut);
+              }
+
+              private boolean tryTriggerTotem(ServerWorld world) {
+                  ItemStack totem = ItemStack.EMPTY;
+                  EquipmentSlot slotUsed = null;
+                  if (this.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING)) {
+                      totem = this.getOffHandStack();
+                      slotUsed = EquipmentSlot.OFFHAND;
+                  } else if (this.getMainHandStack().isOf(Items.TOTEM_OF_UNDYING)) {
+                      totem = this.getMainHandStack();
+                      slotUsed = EquipmentSlot.MAINHAND;
+                  }
+                  if (slotUsed == null) {
+                      return false;
+                  }
+                  totem.decrement(1);
+                  if (totem.isEmpty()) {
+                      this.equipStack(slotUsed, ItemStack.EMPTY);
+                  }
+                  this.setHealth(Math.max(4.0f, this.getMaxHealth() * 0.25f));
+                  this.clearStatusEffects();
+                  this.addStatusEffect(new StatusEffectInstance(StatusEffects.REGENERATION, 900, 1));
+                  this.addStatusEffect(new StatusEffectInstance(StatusEffects.ABSORPTION, 100, 1));
+                  this.addStatusEffect(new StatusEffectInstance(StatusEffects.FIRE_RESISTANCE, 800, 0));
+                  world.sendEntityStatus(this, (byte) 35);
+                  playVanillaSound(world, "item.totem.use", 1.0f, 1.0f);
+                  world.spawnParticles(ParticleTypes.TOTEM_OF_UNDYING, this.getX(), this.getY() + 1.0, this.getZ(), 28, 0.4, 0.6, 0.4, 0.25);
+                  notifyNearbyPlayers(world, "Тотем бессмертия спас помощника " + getHelperLabel() + "!");
+                  return true;
+              }
+
+              private void enterKnockout(ServerWorld world) {
+                  this.setKnockedOut(true);
+                  this.setHealth(1.0f);
+                  this.setPose(EntityPose.SLEEPING);
+                  this.getNavigation().stop();
+                  this.stopUsingItem();
+                  this.shieldRaisedTicks = 0;
+                  this.combatTargetUuid = null;
+                  this.returningFromCombat = false;
+                  this.depositingLoot = false;
+                  this.setVelocity(Vec3d.ZERO);
+                  this.extinguish();
+                  this.clearStatusEffects();
+                  BlockPos p = this.getBlockPos();
+                  this.lastGuiStatus = "В НОКАУТЕ — ПКМ золотым яблоком для воскрешения!";
+                  notifyNearbyPlayers(world, "§c" + getHelperLabel() + " в нокауте на [" + p.getX() + ", " + p.getY() + ", " + p.getZ() + "]! ПКМ золотым яблоком для воскрешения (100 слотов сохранены).");
+              }
+
+              private void tickKnockout(ServerWorld world) {
+                  this.getNavigation().stop();
+                  this.setPose(EntityPose.SLEEPING);
+                  Vec3d v = this.getVelocity();
+                  this.setVelocity(0.0, v.y, 0.0);
+                  this.knockoutParticleTicker++;
+                  if (this.knockoutParticleTicker >= 20) {
+                      this.knockoutParticleTicker = 0;
+                      DustParticleEffect red = new DustParticleEffect(0xFF4444, 1.2f);
+                      world.spawnParticles(red, this.getX(), this.getY() + 0.5, this.getZ(), 3, 0.35, 0.2, 0.35, 0.0);
+                  }
+              }
+
+              private void resurrectFromKnockout(ServerWorld world, boolean enchanted) {
+                  this.setKnockedOut(false);
+                  this.setPose(EntityPose.STANDING);
+                  this.setHealth(enchanted ? this.getMaxHealth() : Math.max(10.0f, this.getMaxHealth() * 0.6f));
+                  this.addStatusEffect(new StatusEffectInstance(StatusEffects.REGENERATION, enchanted ? 400 : 160, 1));
+                  this.addStatusEffect(new StatusEffectInstance(StatusEffects.ABSORPTION, 1200, enchanted ? 2 : 0));
+                  playVanillaSound(world, "entity.player.levelup", 0.9f, 1.1f);
+                  world.spawnParticles(ParticleTypes.HEART, this.getX(), this.getY() + 1.4, this.getZ(), 8, 0.4, 0.3, 0.4, 0.05);
+                  world.spawnParticles(ParticleTypes.TOTEM_OF_UNDYING, this.getX(), this.getY() + 1.0, this.getZ(), 16, 0.3, 0.4, 0.3, 0.15);
+                  this.lastGuiStatus = "Воскрешён!";
+              }
+
+              private void rescueFromVoid(ServerWorld world) {
+                  BlockPos safe = this.hasHomePos ? findSafeTeleportPos(world, this.homePos) : null;
+                  if (safe == null && this.followTargetUuid != null) {
+                      ServerPlayerEntity owner = world.getServer().getPlayerManager().getPlayer(this.followTargetUuid);
+                      if (owner != null && owner.getEntityWorld() == world) {
+                          safe = findSafeTeleportPos(world, owner.getBlockPos());
+                      }
+                  }
+                  if (safe == null) {
+                      safe = world.getSpawnPos();
+                  }
+                  this.requestTeleport(safe.getX() + 0.5, safe.getY() + 0.1, safe.getZ() + 0.5);
+                  this.setVelocity(Vec3d.ZERO);
+                  this.onLanding();
+              }
+
+              private int consumePlayerGoldenApple(PlayerEntity player) {
+                  if (player.isCreative()) {
+                      return 2;
+                  }
+                  int normalSlot = -1;
+                  for (int i = 0; i < player.getInventory().size(); i++) {
+                      ItemStack st = player.getInventory().getStack(i);
+                      if (st.isOf(Items.GOLDEN_APPLE)) {
+                          normalSlot = i;
+                          break;
+                      }
+                  }
+                  if (normalSlot >= 0) {
+                      player.getInventory().getStack(normalSlot).decrement(1);
+                      return 1;
+                  }
+                  for (int i = 0; i < player.getInventory().size(); i++) {
+                      ItemStack st = player.getInventory().getStack(i);
+                      if (st.isOf(Items.ENCHANTED_GOLDEN_APPLE)) {
+                          st.decrement(1);
+                          return 2;
+                      }
+                  }
+                  return 0;
+              }
+
+              private boolean tryPlaceTempBlock(ServerWorld world, BlockPos pos) {
+                  if (!world.isInBuildLimit(pos)) {
+                      return false;
+                  }
+                  BlockState current = world.getBlockState(pos);
+                  if (!current.isReplaceable()) {
+                      return false;
+                  }
+                  int fillerSlot = findFillerBlockSlot();
+                  if (fillerSlot < 0) {
+                      return false;
+                  }
+                  ItemStack filler = this.storage.getStack(fillerSlot);
+                  if (filler.getItem() instanceof BlockItem blockItem) {
+                      BlockState fillState = blockItem.getBlock().getDefaultState();
+                      world.setBlockState(pos, fillState);
+                      BlockSoundGroup sg = fillState.getSoundGroup();
+                      world.playSound(this, pos, sg.getPlaceSound(), SoundCategory.BLOCKS, 0.7f, 1.0f);
+                      this.swingHand(Hand.MAIN_HAND);
+                      filler.decrement(1);
+                      if (filler.isEmpty()) {
+                          this.storage.setStack(fillerSlot, ItemStack.EMPTY);
+                      }
+                      this.storage.markDirty();
+                      return true;
+                  }
+                  return false;
+              }
+
+              private void tickMiningMovementAssist(ServerWorld world, BlockPos targetPos) {
+                  BlockPos feet = this.getBlockPos();
+                  int stepX = Integer.signum(targetPos.getX() - feet.getX());
+                  int stepZ = Integer.signum(targetPos.getZ() - feet.getZ());
+
+                  if (this.horizontalCollision && this.obstacleCooldown <= 0) {
+                      BlockPos[] obstacles = {
+                              feet.add(stepX, 1, stepZ),
+                              feet.add(stepX, 0, stepZ),
+                              feet.add(stepX, 1, 0),
+                              feet.add(stepX, 0, 0),
+                              feet.add(0, 1, stepZ),
+                              feet.add(0, 0, stepZ)
+                      };
+                      for (BlockPos ob : obstacles) {
+                          if (!ob.equals(feet) && world.isInBuildLimit(ob) && isMineable(world, ob)
+                                  && this.squaredDistanceTo(Vec3d.ofCenter(ob)) <= 20.25) {
+                              if (this.actionCooldown <= 0) {
+                                  mineBlockDirect(world, ob, false);
+                                  this.obstacleCooldown = 6;
+                                  this.stuckTicks = 0;
+                                  return;
+                              }
+                          }
+                      }
+                  }
+
+                  if (this.scaffoldCooldown <= 0 && (stepX != 0 || stepZ != 0) && targetPos.getY() >= feet.getY() - 2) {
+                      BlockPos ahead = feet.add(stepX, 0, stepZ);
+                      BlockPos belowAhead = ahead.down();
+                      if (world.isInBuildLimit(belowAhead)
+                              && world.getBlockState(belowAhead).isReplaceable()
+                              && world.getBlockState(ahead).getCollisionShape(world, ahead).isEmpty()) {
+                          if (tryPlaceTempBlock(world, belowAhead)) {
+                              this.scaffoldCooldown = 8;
+                              this.stuckTicks = 0;
+                              return;
+                          }
+                      }
+                  }
+
+                  this.stuckCheckTicker++;
+                  if (this.stuckCheckTicker < 6) {
+                      return;
+                  }
+                  this.stuckCheckTicker = 0;
+
+                  Vec3d curPos = new Vec3d(this.getX(), this.getY(), this.getZ());
+                  if (this.lastMoveCheckPos == null || curPos.squaredDistanceTo(this.lastMoveCheckPos) >= 0.08) {
+                      this.lastMoveCheckPos = curPos;
+                      this.stuckTicks = 0;
+                      return;
+                  }
+                  this.stuckTicks += 6;
+
+                  if (this.stuckTicks >= 12 && this.actionCooldown <= 0) {
+                      Vec3d eye = this.getEyePos();
+                      Vec3d dir = Vec3d.ofCenter(targetPos).subtract(eye);
+                      double len = dir.length();
+                      if (len > 0.5) {
+                          Vec3d norm = dir.normalize();
+                          for (double d = 1.0; d <= Math.min(3.5, len); d += 0.8) {
+                              BlockPos rayPos = BlockPos.ofFloored(eye.add(norm.multiply(d)));
+                              if (world.isInBuildLimit(rayPos) && isMineable(world, rayPos)) {
+                                  mineBlockDirect(world, rayPos, false);
+                                  this.stuckTicks = 0;
+                                  return;
+                              }
+                          }
+                      }
+                  }
+
+                  if (this.stuckTicks >= 12 && targetPos.getY() > feet.getY() + 1 && this.scaffoldCooldown <= 0) {
+                      BlockPos headClear = feet.up(2);
+                      if (world.isInBuildLimit(headClear) && !world.getBlockState(headClear).getCollisionShape(world, headClear).isEmpty()) {
+                          if (isMineable(world, headClear) && this.actionCooldown <= 0) {
+                              mineBlockDirect(world, headClear, false);
+                              this.obstacleCooldown = 6;
+                              return;
+                          }
+                      } else if (tryPlaceTempBlock(world, feet)) {
+                          this.setPosition(this.getX(), feet.getY() + 1.02, this.getZ());
+                          this.lastMoveCheckPos = new Vec3d(this.getX(), this.getY(), this.getZ());
+                          this.scaffoldCooldown = 8;
+                          this.stuckTicks = 0;
+                          return;
+                      }
+                  }
+
+                  if (this.stuckTicks >= 60) {
+                      BlockPos safe = findSafeTeleportPos(world, targetPos);
+                      if (safe == null && world.isInBuildLimit(targetPos.up()) && isSafeTeleportSpot(world, targetPos.up())) {
+                          safe = targetPos.up();
+                      }
+                      if (safe != null) {
+                          this.requestTeleport(safe.getX() + 0.5, safe.getY(), safe.getZ() + 0.5);
+                          this.onLanding();
+                          this.getNavigation().stop();
+                      }
+                      this.stuckTicks = 0;
+                      this.lastMoveCheckPos = null;
                   }
               }
           EOF
@@ -4076,6 +4848,7 @@ jobs:
                   view.putString("HelperSkinId", this.getSkinId());
                   view.putBoolean("HelperSlimSkin", this.isSlimSkin());
                   view.putBoolean("HideArmor", this.isArmorHidden());
+                  view.putBoolean("KnockedOut", this.isKnockedOut());
 
                   view.putBoolean("ShowAreaBorder", this.showAreaBorder);
                   view.putString("MineMode", this.mineMode);
@@ -4138,6 +4911,11 @@ jobs:
                   this.mineRadius = view.getInt("MineRadius", 4);
                   this.autoTeleport = view.getBoolean("AutoTeleport", true);
                   this.setArmorHidden(view.getBoolean("HideArmor", false));
+                  boolean knocked = view.getBoolean("KnockedOut", false);
+                  this.setKnockedOut(knocked);
+                  if (knocked) {
+                      this.setPose(EntityPose.SLEEPING);
+                  }
 
                   this.showAreaBorder = view.getBoolean("ShowAreaBorder", true);
                   this.mineMode = view.getString("MineMode", "quarry");
@@ -5401,6 +6179,7 @@ jobs:
           import net.minecraft.client.render.entity.BipedEntityRenderer;
           import net.minecraft.client.render.entity.EntityRendererFactory;
           import net.minecraft.client.render.entity.feature.ArmorFeatureRenderer;
+          import net.minecraft.client.render.entity.feature.HeldItemFeatureRenderer;
           import net.minecraft.client.render.entity.model.BipedEntityModel;
           import net.minecraft.client.render.entity.model.EntityModelLayers;
           import net.minecraft.client.render.entity.model.EquipmentModelData;
@@ -5408,6 +6187,7 @@ jobs:
           import net.minecraft.client.render.entity.state.PlayerEntityRenderState;
           import net.minecraft.client.render.state.CameraRenderState;
           import net.minecraft.client.util.math.MatrixStack;
+          import net.minecraft.entity.EntityPose;
           import net.minecraft.entity.player.PlayerSkinType;
           import net.minecraft.entity.player.SkinTextures;
           import net.minecraft.item.ItemStack;
@@ -5474,6 +6254,7 @@ jobs:
                           super.render(matrices, queue, light, state, limbAngle, limbDistance);
                       }
                   });
+                  this.addFeature(new HeldItemFeatureRenderer<>(this));
               }
 
               private record SyncedSkin(String skinId, boolean slim, boolean hideArmor) {
@@ -5501,6 +6282,11 @@ jobs:
                   state.rightSleeveVisible = true;
                   state.leftPantsLegVisible = true;
                   state.rightPantsLegVisible = true;
+
+                  if (entity.isKnockedOut()) {
+                      state.pose = EntityPose.SLEEPING;
+                      state.sleepingDirection = entity.getHorizontalFacing().getOpposite();
+                  }
 
                   SyncedSkin synced = CLIENT_SKINS.get(entity.getId());
                   String skinId = synced != null ? synced.skinId() : entity.getSkinId();
@@ -6249,6 +7035,7 @@ jobs:
               }
           }
           EOF
+
       - name: Block 44a - HelperScreen (1/2)
         shell: bash
         run: |
@@ -6299,6 +7086,7 @@ jobs:
               private ButtonWidget prevPageButton;
               private ButtonWidget nextPageButton;
               private ButtonWidget armorToggleTopButton;
+              private ButtonWidget reviveButton;
 
               private final ButtonWidget[] taskModeButtons = new ButtonWidget[HelperTask.values().length];
               private ButtonWidget buildWallButton;
@@ -6393,6 +7181,12 @@ jobs:
                   initTasksTab();
                   initMiningTab();
                   initSettingsTab();
+
+                  this.reviveButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("§aВоскрес."), b -> sendSetting("resurrect", 0))
+                          .dimensions(this.x + 206, this.y + 232, 72, 16)
+                          .tooltip(Tooltip.of(Text.literal("Воскресить золотым яблоком из вашего инвентаря")))
+                          .build());
+
                   refreshUi();
               }
 
@@ -6637,6 +7431,10 @@ jobs:
                   HelperNetworking.HelperPanelSnapshot s = this.panel;
                   boolean hasData = (s != null);
 
+                  if (this.reviveButton != null) {
+                      this.reviveButton.visible = hasData && "KNOCKOUT".equalsIgnoreCase(s.taskName());
+                  }
+
                   HelperTask[] tasks = HelperTask.values();
                   String[] taskLabels = {"Ожидание", "Следовать", "Прогрузка", "Бой", "Копка", "Стройка"};
                   for (int i = 0; i < tasks.length; i++) {
@@ -6820,8 +7618,10 @@ jobs:
                           context.drawText(this.textRenderer, "Y: " + this.panel.y(), 216, 198, 0xFFE6ECF7, false);
                           context.drawText(this.textRenderer, "Z: " + this.panel.z(), 216, 208, 0xFFE6ECF7, false);
                           context.drawText(this.textRenderer, trimToWidth(this.panel.dimension(), 58), 216, 222, 0xFF7FD1FF, false);
-                          String model = this.panel.slim() ? "Slim" : "Wide";
-                          context.drawText(this.textRenderer, model, 216, 233, 0xFF9EA8BD, false);
+                          if (!"KNOCKOUT".equalsIgnoreCase(this.panel.taskName())) {
+                              String model = this.panel.slim() ? "Slim" : "Wide";
+                              context.drawText(this.textRenderer, model, 216, 233, 0xFF9EA8BD, false);
+                          }
                       }
                   } else if (tab == HelperScreenHandler.TAB_TASKS) {
                       context.drawText(this.textRenderer, "Режим работы помощника", 14, 52, 0xFFD6DEEF, false);
@@ -6881,7 +7681,11 @@ jobs:
               private void drawStatusBar(DrawContext context) {
                   String status = "";
                   int color = 0xFF9EA8BD;
+                  int maxWidth = 258;
                   if (this.panel != null) {
+                      if ("KNOCKOUT".equalsIgnoreCase(this.panel.taskName())) {
+                          maxWidth = 188;
+                      }
                       if (!this.panel.statusMessage().isEmpty()) {
                           status = this.panel.statusMessage();
                           color = 0xFFE5D27B;
@@ -6889,7 +7693,7 @@ jobs:
                           status = this.panel.dimension() + " | " + this.panel.x() + " " + this.panel.y() + " " + this.panel.z();
                       }
                   }
-                  context.drawText(this.textRenderer, trimToWidth(status, 258), 14, 237, color, false);
+                  context.drawText(this.textRenderer, trimToWidth(status, maxWidth), 14, 237, color, false);
               }
 
               @Override
@@ -6911,6 +7715,7 @@ jobs:
                       case "FIGHT" -> "Бой";
                       case "MINE" -> "Копает";
                       case "BUILD" -> "Строит";
+                      case "KNOCKOUT" -> "✖ Нокаут";
                       default -> "Ожидание";
                   };
               }
@@ -6922,6 +7727,7 @@ jobs:
                       case "FIGHT" -> 0xFFFF6E6E;
                       case "MINE" -> 0xFFFFCC55;
                       case "BUILD" -> 0xFFD08CFF;
+                      case "KNOCKOUT" -> 0xFFFF4D4D;
                       default -> 0xFF9EA8BD;
                   };
               }
@@ -7318,6 +8124,7 @@ jobs:
                       case "FIGHT" -> "● Бой";
                       case "MINE" -> "● Копка";
                       case "BUILD" -> "● Стройка";
+                      case "KNOCKOUT" -> "✖ Нокаут";
                       default -> "● Ожидание";
                   };
               }
@@ -7329,6 +8136,7 @@ jobs:
                       case "FIGHT" -> 0xFFFF6E6E;
                       case "MINE" -> 0xFFFFCC55;
                       case "BUILD" -> 0xFFD08CFF;
+                      case "KNOCKOUT" -> 0xFFFF4D4D;
                       default -> 0xFF9EA8BD;
                   };
               }
