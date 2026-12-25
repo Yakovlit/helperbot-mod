@@ -1,4 +1,4 @@
-name: Build HelperBot Mod v2.1.0 (1.21.10 Fabric)
+name: Build HelperBot Mod v2.2.0 (1.21.10 Fabric)
 
 on:
   push:
@@ -442,7 +442,8 @@ jobs:
                       ServerPlayNetworking.send(player, new SyncHelperSkinS2CPayload(
                               helper.getId(),
                               helper.getSkinId(),
-                              helper.isSlimSkin()
+                              helper.isSlimSkin(),
+                              helper.isArmorHidden()
                       ));
                   }
               }
@@ -454,7 +455,8 @@ jobs:
                   SyncHelperSkinS2CPayload payload = new SyncHelperSkinS2CPayload(
                           helper.getId(),
                           helper.getSkinId(),
-                          helper.isSlimSkin()
+                          helper.isSlimSkin(),
+                          helper.isArmorHidden()
                   );
                   for (ServerPlayerEntity tracker : PlayerLookup.tracking(helper)) {
                       if (ServerPlayNetworking.canSend(tracker, SyncHelperSkinS2CPayload.ID)) {
@@ -493,7 +495,7 @@ jobs:
                   }
               }
 
-              public record SyncHelperSkinS2CPayload(int entityId, String skinId, boolean slim) implements CustomPayload {
+              public record SyncHelperSkinS2CPayload(int entityId, String skinId, boolean slim, boolean hideArmor) implements CustomPayload {
                   public static final CustomPayload.Id<SyncHelperSkinS2CPayload> ID =
                           new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "sync_helper_skin"));
 
@@ -501,6 +503,7 @@ jobs:
                           PacketCodecs.INTEGER, SyncHelperSkinS2CPayload::entityId,
                           PacketCodecs.STRING, SyncHelperSkinS2CPayload::skinId,
                           PacketCodecs.BOOLEAN, SyncHelperSkinS2CPayload::slim,
+                          PacketCodecs.BOOLEAN, SyncHelperSkinS2CPayload::hideArmor,
                           SyncHelperSkinS2CPayload::new
                   );
 
@@ -791,14 +794,14 @@ jobs:
               private final PropertyDelegate properties;
 
               public HelperScreenHandler(int syncId, PlayerInventory playerInventory) {
-                  this(syncId, playerInventory, new SimpleInventory(HelperEntity.STORAGE_SIZE), new SimpleInventory(6), new ArrayPropertyDelegate(1));
+                  this(syncId, playerInventory, new SimpleInventory(HelperEntity.STORAGE_SIZE), new SimpleInventory(6), new ArrayPropertyDelegate(2));
               }
 
               public HelperScreenHandler(int syncId, PlayerInventory playerInventory, Inventory storage, Inventory equipment, PropertyDelegate properties) {
                   super(HelperBotMod.HELPER_SCREEN_HANDLER, syncId);
                   checkSize(storage, HelperEntity.STORAGE_SIZE);
                   checkSize(equipment, 6);
-                  checkDataCount(properties, 1);
+                  checkDataCount(properties, 2);
 
                   this.storage = storage;
                   this.equipment = equipment;
@@ -842,10 +845,19 @@ jobs:
                   return Math.max(0, Math.min(TOTAL_PAGES - 1, this.properties.get(0)));
               }
 
+              public boolean isArmorHidden() {
+                  return this.properties.get(1) != 0;
+              }
+
               @Override
               public boolean onButtonClick(PlayerEntity player, int id) {
                   if (id >= 0 && id < TOTAL_PAGES) {
                       this.properties.set(0, id);
+                      this.sendContentUpdates();
+                      return true;
+                  }
+                  if (id == 2) {
+                      this.properties.set(1, this.properties.get(1) == 0 ? 1 : 0);
                       this.sendContentUpdates();
                       return true;
                   }
@@ -992,14 +1004,20 @@ jobs:
           cat << 'EOF' > src/main/java/com/helperbot/entity/HelperEntity.java
           package com.helperbot.entity;
 
+          import com.helperbot.network.HelperNetworking;
           import com.helperbot.screen.HelperScreenHandler;
           import com.helperbot.skin.HelperSkinRegistry;
           import net.minecraft.block.Block;
           import net.minecraft.block.BlockState;
           import net.minecraft.block.entity.BlockEntity;
+          import net.minecraft.component.DataComponentTypes;
+          import net.minecraft.component.type.EquippableComponent;
+          import net.minecraft.component.type.FoodComponent;
+          import net.minecraft.entity.Entity;
           import net.minecraft.entity.EntityType;
           import net.minecraft.entity.EquipmentSlot;
           import net.minecraft.entity.ItemEntity;
+          import net.minecraft.entity.LivingEntity;
           import net.minecraft.entity.ai.goal.LookAroundGoal;
           import net.minecraft.entity.ai.goal.LookAtEntityGoal;
           import net.minecraft.entity.ai.goal.SwimGoal;
@@ -1009,6 +1027,7 @@ jobs:
           import net.minecraft.entity.data.DataTracker;
           import net.minecraft.entity.data.TrackedData;
           import net.minecraft.entity.data.TrackedDataHandlerRegistry;
+          import net.minecraft.entity.mob.CreeperEntity;
           import net.minecraft.entity.mob.HostileEntity;
           import net.minecraft.entity.mob.MobEntity;
           import net.minecraft.entity.mob.PathAwareEntity;
@@ -1019,13 +1038,18 @@ jobs:
           import net.minecraft.item.BlockItem;
           import net.minecraft.item.Item;
           import net.minecraft.item.ItemStack;
+          import net.minecraft.item.Items;
+          import net.minecraft.particle.ParticleTypes;
           import net.minecraft.registry.Registries;
-          import net.minecraft.screen.ArrayPropertyDelegate;
+          import net.minecraft.registry.tag.FluidTags;
+          import net.minecraft.registry.tag.ItemTags;
+          import net.minecraft.screen.PropertyDelegate;
           import net.minecraft.screen.SimpleNamedScreenHandlerFactory;
           import net.minecraft.server.network.ServerPlayerEntity;
           import net.minecraft.server.world.ServerWorld;
           import net.minecraft.sound.BlockSoundGroup;
           import net.minecraft.sound.SoundCategory;
+          import net.minecraft.sound.SoundEvent;
           import net.minecraft.storage.ReadView;
           import net.minecraft.storage.WriteView;
           import net.minecraft.text.Text;
@@ -1060,6 +1084,7 @@ jobs:
 
               private static final TrackedData<String> SKIN_ID = DataTracker.registerData(HelperEntity.class, TrackedDataHandlerRegistry.STRING);
               private static final TrackedData<Boolean> SLIM_SKIN = DataTracker.registerData(HelperEntity.class, TrackedDataHandlerRegistry.BOOLEAN);
+              private static final TrackedData<Boolean> HIDE_ARMOR = DataTracker.registerData(HelperEntity.class, TrackedDataHandlerRegistry.BOOLEAN);
 
               private final SimpleInventory storage = new SimpleInventory(STORAGE_SIZE);
               private final HelperEquipmentInventory equipmentInventory = new HelperEquipmentInventory(this);
@@ -1070,14 +1095,30 @@ jobs:
               private boolean hasHomePos = false;
 
               @Nullable
+              private BlockPos areaPos1 = null;
+              @Nullable
+              private BlockPos areaPos2 = null;
+
+              @Nullable
               private UUID followTargetUuid = null;
               private boolean autoTeleport = true;
               private int teleportCooldown = 0;
+
+              @Nullable
+              private UUID combatTargetUuid = null;
+              @Nullable
+              private BlockPos combatReturnPos = null;
+              private boolean returningFromCombat = false;
+              private int combatTimeout = 0;
+              private int returnTimeout = 0;
+              private int savedToolSlot = -1;
 
               private int mineRadius = 4;
               private int actionCooldown = 0;
               private int regenTicker = 0;
               private int pickupTicker = 0;
+              private int armorTicker = 0;
+              private int eatCooldown = 0;
               private int notifyCooldown = 0;
 
               private final Queue<BlockPos> buildQueue = new ArrayDeque<>();
@@ -1099,6 +1140,7 @@ jobs:
                   super.initDataTracker(builder);
                   builder.add(SKIN_ID, HelperSkinRegistry.DEFAULT_ID);
                   builder.add(SLIM_SKIN, false);
+                  builder.add(HIDE_ARMOR, false);
               }
 
               public static DefaultAttributeContainer.Builder createHelperAttributes() {
@@ -1136,9 +1178,17 @@ jobs:
                   return this.dataTracker.get(SLIM_SKIN);
               }
 
+              public boolean isArmorHidden() {
+                  return this.dataTracker.get(HIDE_ARMOR);
+              }
+
               public void setSkin(@Nullable String skinId, boolean slim) {
                   this.dataTracker.set(SKIN_ID, (skinId == null || skinId.isBlank()) ? HelperSkinRegistry.DEFAULT_ID : skinId);
                   this.dataTracker.set(SLIM_SKIN, slim);
+              }
+
+              public void setArmorHidden(boolean hidden) {
+                  this.dataTracker.set(HIDE_ARMOR, hidden);
               }
 
               public SimpleInventory getStorage() {
@@ -1156,6 +1206,33 @@ jobs:
               public void setHomePos(BlockPos pos) {
                   this.homePos = pos.toImmutable();
                   this.hasHomePos = true;
+              }
+
+              @Nullable
+              public BlockPos getAreaPos1() {
+                  return this.areaPos1;
+              }
+
+              @Nullable
+              public BlockPos getAreaPos2() {
+                  return this.areaPos2;
+              }
+
+              public boolean hasArea() {
+                  return this.areaPos1 != null && this.areaPos2 != null;
+              }
+
+              public void setAreaPos1(BlockPos pos) {
+                  this.areaPos1 = pos.toImmutable();
+              }
+
+              public void setAreaPos2(BlockPos pos) {
+                  this.areaPos2 = pos.toImmutable();
+              }
+
+              public void clearArea() {
+                  this.areaPos1 = null;
+                  this.areaPos2 = null;
               }
 
               public void setFollowTarget(@Nullable UUID playerUuid) {
@@ -1187,14 +1264,32 @@ jobs:
               }
 
               public void openInventoryScreen(ServerPlayerEntity player) {
+                  PropertyDelegate props = new PropertyDelegate() {
+                      private int page = 0;
+
+                      @Override
+                      public int get(int index) {
+                          return index == 1 ? (HelperEntity.this.isArmorHidden() ? 1 : 0) : this.page;
+                      }
+
+                      @Override
+                      public void set(int index, int value) {
+                          if (index == 0) {
+                              this.page = value;
+                          } else if (index == 1) {
+                              HelperEntity.this.setArmorHidden(value != 0);
+                              HelperNetworking.syncSkinToTracking(HelperEntity.this);
+                              HelperNetworking.syncSkinToPlayer(HelperEntity.this, player);
+                          }
+                      }
+
+                      @Override
+                      public int size() {
+                          return 2;
+                      }
+                  };
                   player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
-                          (syncId, playerInv, p) -> new HelperScreenHandler(
-                                  syncId,
-                                  playerInv,
-                                  this.storage,
-                                  this.equipmentInventory,
-                                  new ArrayPropertyDelegate(1)
-                          ),
+                          (syncId, playerInv, p) -> new HelperScreenHandler(syncId, playerInv, this.storage, this.equipmentInventory, props),
                           Text.literal(getHelperLabel() + " — 100 слотов")
                   ));
               }
@@ -1210,6 +1305,15 @@ jobs:
                   if (this.getEntityWorld() instanceof ServerWorld serverWorld && this.task == HelperTask.CHUNKLOAD && newTask != HelperTask.CHUNKLOAD) {
                       ChunkLoadManager.releaseChunks(serverWorld, this.getUuid());
                   }
+                  if (this.combatTargetUuid != null || this.savedToolSlot >= 0) {
+                      restoreSavedTool();
+                  }
+                  this.combatTargetUuid = null;
+                  this.combatReturnPos = null;
+                  this.returningFromCombat = false;
+                  this.returnTimeout = 0;
+                  this.combatTimeout = 0;
+
                   this.task = newTask;
                   this.setHomePos(anchorPos);
                   this.actionCooldown = 0;
@@ -1287,15 +1391,10 @@ jobs:
                       this.setHomePos(this.getBlockPos());
                   }
 
-                  if (this.actionCooldown > 0) {
-                      this.actionCooldown--;
-                  }
-                  if (this.notifyCooldown > 0) {
-                      this.notifyCooldown--;
-                  }
-                  if (this.teleportCooldown > 0) {
-                      this.teleportCooldown--;
-                  }
+                  if (this.actionCooldown > 0) this.actionCooldown--;
+                  if (this.notifyCooldown > 0) this.notifyCooldown--;
+                  if (this.teleportCooldown > 0) this.teleportCooldown--;
+                  if (this.eatCooldown > 0) this.eatCooldown--;
 
                   this.regenTicker++;
                   if (this.regenTicker >= 40) {
@@ -1311,10 +1410,59 @@ jobs:
                       tickPickupItems(world);
                   }
 
+                  this.armorTicker++;
+                  if (this.armorTicker >= 20) {
+                      this.armorTicker = 0;
+                      tickAutoArmor();
+                  }
+
+                  if (this.getHealth() < this.getMaxHealth() * 0.35f && this.eatCooldown <= 0) {
+                      tickAutoEat(world);
+                  }
+
                   if (this.task == HelperTask.CHUNKLOAD) {
                       ChunkLoadManager.updateChunks(world, this.getUuid(), this.getChunkPos(), 1);
                   } else {
                       ChunkLoadManager.releaseChunks(world, this.getUuid());
+                  }
+
+                  if (tickFleeCreeper(world)) {
+                      return;
+                  }
+
+                  if (this.combatTargetUuid == null) {
+                      LivingEntity bodyguardTarget = findBodyguardTarget(world);
+                      if (bodyguardTarget != null) {
+                          enterCombat(bodyguardTarget);
+                      } else if (this.task != HelperTask.FIGHT) {
+                          LivingEntity closeThreat = findCloseHostileThreat(world, 6.0);
+                          if (closeThreat != null) {
+                              enterCombat(closeThreat);
+                          }
+                      }
+                  }
+
+                  if (this.combatTargetUuid != null) {
+                      tickCombat(world);
+                      return;
+                  }
+
+                  if (this.returningFromCombat && this.combatReturnPos != null) {
+                      this.returnTimeout++;
+                      if (this.squaredDistanceTo(Vec3d.ofBottomCenter(this.combatReturnPos)) <= 9.0 || this.returnTimeout >= 120) {
+                          this.returningFromCombat = false;
+                          this.combatReturnPos = null;
+                          this.returnTimeout = 0;
+                          this.getNavigation().stop();
+                      } else {
+                          this.getNavigation().startMovingTo(
+                                  this.combatReturnPos.getX() + 0.5,
+                                  this.combatReturnPos.getY(),
+                                  this.combatReturnPos.getZ() + 0.5,
+                                  1.15
+                          );
+                          return;
+                      }
                   }
 
                   switch (this.task) {
@@ -1445,7 +1593,7 @@ jobs:
                   List<HostileEntity> hostiles = world.getEntitiesByClass(
                           HostileEntity.class,
                           searchBox,
-                          entity -> entity.isAlive() && !entity.isRemoved()
+                          entity -> isValidCombatTarget(entity) && !isPrimedCreeper(entity)
                   );
 
                   HostileEntity target = hostiles.stream()
@@ -1453,6 +1601,7 @@ jobs:
                           .orElse(null);
 
                   if (target != null) {
+                      equipBestWeaponFromStorage();
                       this.getLookControl().lookAt(target, 30.0f, 30.0f);
                       double distSq = this.squaredDistanceTo(target);
                       if (distSq <= 6.76) {
@@ -1474,7 +1623,8 @@ jobs:
                   BlockPos targetPos = findNextMineBlock(world);
                   if (targetPos == null) {
                       this.task = HelperTask.IDLE;
-                      notifyNearbyPlayers(world, "Помощник " + getHelperLabel() + " завершил копку в радиусе " + this.mineRadius + ".");
+                      String scope = hasArea() ? "в заданной области" : ("в радиусе " + this.mineRadius);
+                      notifyNearbyPlayers(world, "Помощник " + getHelperLabel() + " завершил копку " + scope + ".");
                       return;
                   }
 
@@ -1486,6 +1636,7 @@ jobs:
                       this.getNavigation().stop();
                       if (this.actionCooldown <= 0) {
                           BlockState state = world.getBlockState(targetPos);
+                          equipBestToolForBlock(state);
                           List<ItemStack> drops = Block.getDroppedStacks(state, world, targetPos, null, this, this.getMainHandStack());
                           this.swingHand(Hand.MAIN_HAND);
                           world.breakBlock(targetPos, false, this);
@@ -1514,16 +1665,30 @@ jobs:
 
               @Nullable
               private BlockPos findNextMineBlock(ServerWorld world) {
-                  int minY = this.homePos.getY() - this.mineRadius;
-                  int maxY = this.mineFilter.isEmpty() ? this.homePos.getY() + 2 : this.homePos.getY() + this.mineRadius;
+                  int minX, maxX, minY, maxY, minZ, maxZ;
+                  if (hasArea()) {
+                      minX = Math.min(this.areaPos1.getX(), this.areaPos2.getX());
+                      maxX = Math.max(this.areaPos1.getX(), this.areaPos2.getX());
+                      minY = Math.min(this.areaPos1.getY(), this.areaPos2.getY());
+                      maxY = Math.max(this.areaPos1.getY(), this.areaPos2.getY());
+                      minZ = Math.min(this.areaPos1.getZ(), this.areaPos2.getZ());
+                      maxZ = Math.max(this.areaPos1.getZ(), this.areaPos2.getZ());
+                  } else {
+                      minX = this.homePos.getX() - this.mineRadius;
+                      maxX = this.homePos.getX() + this.mineRadius;
+                      minZ = this.homePos.getZ() - this.mineRadius;
+                      maxZ = this.homePos.getZ() + this.mineRadius;
+                      minY = this.homePos.getY() - this.mineRadius;
+                      maxY = this.mineFilter.isEmpty() ? this.homePos.getY() + 2 : this.homePos.getY() + this.mineRadius;
+                  }
 
                   for (int y = maxY; y >= minY; y--) {
                       BlockPos closestInLayer = null;
                       double closestDistSq = Double.MAX_VALUE;
 
-                      for (int dx = -this.mineRadius; dx <= this.mineRadius; dx++) {
-                          for (int dz = -this.mineRadius; dz <= this.mineRadius; dz++) {
-                              BlockPos pos = new BlockPos(this.homePos.getX() + dx, y, this.homePos.getZ() + dz);
+                      for (int x = minX; x <= maxX; x++) {
+                          for (int z = minZ; z <= maxZ; z++) {
+                              BlockPos pos = new BlockPos(x, y, z);
                               if (!world.isInBuildLimit(pos)) {
                                   continue;
                               }
@@ -1555,11 +1720,24 @@ jobs:
                   if (world.getBlockEntity(pos) != null) {
                       return false;
                   }
+                  if (isNearLava(world, pos)) {
+                      return false;
+                  }
                   if (!this.mineFilter.isEmpty()) {
                       Identifier blockId = Registries.BLOCK.getId(state.getBlock());
                       return this.mineFilter.contains(blockId);
                   }
                   return true;
+              }
+
+              private boolean isNearLava(ServerWorld world, BlockPos pos) {
+                  for (Direction dir : Direction.values()) {
+                      BlockPos neighbor = pos.offset(dir);
+                      if (world.isInBuildLimit(neighbor) && world.getFluidState(neighbor).isIn(FluidTags.LAVA)) {
+                          return true;
+                      }
+                  }
+                  return false;
               }
           EOF
 
@@ -1644,7 +1822,7 @@ jobs:
               }
           EOF
 
-      - name: Block 24 - HelperEntity (Chests & Interact)
+      - name: Block 24a - HelperEntity (Chests & Interact)
         shell: bash
         run: |
           set -e
@@ -1668,7 +1846,6 @@ jobs:
               private boolean restockBlockFromNearbyChests(ServerWorld world, @Nullable Item preferredItem) {
                   BlockPos origin = this.getBlockPos();
                   int radius = 6;
-
                   for (int dx = -radius; dx <= radius; dx++) {
                       for (int dy = -2; dy <= 2; dy++) {
                           for (int dz = -radius; dz <= radius; dz++) {
@@ -1706,16 +1883,20 @@ jobs:
               }
 
               @Override
+              public boolean damage(ServerWorld world, DamageSource source, float amount) {
+                  boolean damaged = super.damage(world, source, amount);
+                  if (damaged && source.getAttacker() instanceof LivingEntity attacker && isValidCombatTarget(attacker)) {
+                      enterCombat(attacker);
+                  }
+                  return damaged;
+              }
+
+              @Override
               protected ActionResult interactMob(PlayerEntity player, Hand hand) {
-                  if (hand != Hand.MAIN_HAND) {
-                      return ActionResult.PASS;
-                  }
-                  if (this.getEntityWorld().isClient()) {
-                      return ActionResult.SUCCESS;
-                  }
+                  if (hand != Hand.MAIN_HAND) return ActionResult.PASS;
+                  if (this.getEntityWorld().isClient()) return ActionResult.SUCCESS;
 
                   ItemStack playerStack = player.getStackInHand(hand);
-
                   if (player.isSneaking() && playerStack.isEmpty()) {
                       HelperTask next = this.task.next();
                       if (next == HelperTask.FOLLOW) {
@@ -1748,6 +1929,338 @@ jobs:
               }
           EOF
 
+      - name: Block 24b - HelperEntity (Combat & Creeper)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              private boolean isValidCombatTarget(@Nullable LivingEntity entity) {
+                  if (entity == null || !entity.isAlive() || entity.isRemoved() || entity == this) {
+                      return false;
+                  }
+                  return !(entity instanceof PlayerEntity) && !(entity instanceof HelperEntity);
+              }
+
+              private boolean isPrimedCreeper(LivingEntity entity) {
+                  return entity instanceof CreeperEntity creeper && (creeper.getFuseSpeed() > 0 || creeper.isIgnited());
+              }
+
+              private boolean tickFleeCreeper(ServerWorld world) {
+                  Box box = this.getBoundingBox().expand(8.5, 4.0, 8.5);
+                  List<CreeperEntity> creepers = world.getEntitiesByClass(
+                          CreeperEntity.class,
+                          box,
+                          c -> c.isAlive() && (c.getFuseSpeed() > 0 || c.isIgnited())
+                  );
+                  CreeperEntity nearest = creepers.stream()
+                          .min(Comparator.comparingDouble(this::squaredDistanceTo))
+                          .orElse(null);
+                  if (nearest == null) {
+                      return false;
+                  }
+
+                  Vec3d away = new Vec3d(this.getX() - nearest.getX(), 0.0, this.getZ() - nearest.getZ());
+                  if (away.lengthSquared() < 0.001) {
+                      away = new Vec3d(1.0, 0.0, 0.0);
+                  }
+                  away = away.normalize();
+                  this.getNavigation().startMovingTo(this.getX() + away.x * 9.0, this.getY(), this.getZ() + away.z * 9.0, 1.45);
+                  return true;
+              }
+
+              @Nullable
+              private LivingEntity findBodyguardTarget(ServerWorld world) {
+                  ServerPlayerEntity owner = null;
+                  if (this.followTargetUuid != null) {
+                      owner = world.getServer().getPlayerManager().getPlayer(this.followTargetUuid);
+                  }
+                  if (owner == null || !owner.isAlive() || owner.getEntityWorld() != world || this.squaredDistanceTo(owner) > 256.0) {
+                      List<PlayerEntity> players = world.getEntitiesByClass(
+                              PlayerEntity.class,
+                              this.getBoundingBox().expand(16.0),
+                              p -> p.isAlive() && !p.isSpectator()
+                      );
+                      owner = players.stream()
+                              .filter(p -> p instanceof ServerPlayerEntity)
+                              .map(p -> (ServerPlayerEntity) p)
+                              .min(Comparator.comparingDouble(this::squaredDistanceTo))
+                              .orElse(null);
+                  }
+                  if (owner == null) {
+                      return null;
+                  }
+                  LivingEntity attacker = owner.getAttacker();
+                  if (attacker != null
+                          && isValidCombatTarget(attacker)
+                          && !isPrimedCreeper(attacker)
+                          && (owner.age - owner.getLastAttackedTime()) <= 100
+                          && attacker.squaredDistanceTo(owner) <= 400.0) {
+                      return attacker;
+                  }
+                  return null;
+              }
+
+              @Nullable
+              private LivingEntity findCloseHostileThreat(ServerWorld world, double range) {
+                  List<HostileEntity> hostiles = world.getEntitiesByClass(
+                          HostileEntity.class,
+                          this.getBoundingBox().expand(range, 3.0, range),
+                          h -> isValidCombatTarget(h) && !isPrimedCreeper(h)
+                  );
+                  return hostiles.stream()
+                          .min(Comparator.comparingDouble(this::squaredDistanceTo))
+                          .orElse(null);
+              }
+
+              private void enterCombat(LivingEntity target) {
+                  if (isPrimedCreeper(target)) {
+                      return;
+                  }
+                  if (this.combatTargetUuid == null && !this.returningFromCombat) {
+                      this.combatReturnPos = this.getBlockPos();
+                  }
+                  this.returningFromCombat = false;
+                  this.combatTargetUuid = target.getUuid();
+                  this.combatTimeout = 200;
+                  if (this.savedToolSlot == -1) {
+                      int swapped = equipBestWeaponFromStorage();
+                      if (swapped >= 0) {
+                          this.savedToolSlot = swapped;
+                      }
+                  }
+              }
+
+              private void exitCombat(ServerWorld world) {
+                  LivingEntity nextThreat = findCloseHostileThreat(world, 7.0);
+                  if (nextThreat != null) {
+                      this.combatTargetUuid = nextThreat.getUuid();
+                      this.combatTimeout = 200;
+                      return;
+                  }
+                  this.combatTargetUuid = null;
+                  this.combatTimeout = 0;
+                  restoreSavedTool();
+                  if (this.combatReturnPos != null
+                          && (this.task == HelperTask.MINE || this.task == HelperTask.BUILD || this.task == HelperTask.CHUNKLOAD)) {
+                      this.returningFromCombat = true;
+                      this.returnTimeout = 0;
+                  } else {
+                      this.returningFromCombat = false;
+                      this.combatReturnPos = null;
+                  }
+              }
+
+              private void tickCombat(ServerWorld world) {
+                  Entity entity = this.combatTargetUuid != null ? world.getEntity(this.combatTargetUuid) : null;
+                  if (!(entity instanceof LivingEntity target)
+                          || !isValidCombatTarget(target)
+                          || isPrimedCreeper(target)
+                          || this.squaredDistanceTo(target) > 576.0
+                          || this.combatTimeout <= 0) {
+                      exitCombat(world);
+                      return;
+                  }
+                  this.combatTimeout--;
+                  this.getLookControl().lookAt(target, 30.0f, 30.0f);
+                  double distSq = this.squaredDistanceTo(target);
+                  if (distSq <= 6.76) {
+                      this.getNavigation().stop();
+                      if (this.actionCooldown <= 0) {
+                          this.swingHand(Hand.MAIN_HAND);
+                          this.tryAttack(world, target);
+                          this.actionCooldown = 14;
+                          this.combatTimeout = 200;
+                      }
+                  } else {
+                      this.getNavigation().startMovingTo(target, 1.25);
+                  }
+              }
+          EOF
+
+      - name: Block 24c - HelperEntity (Auto-Food, Tools & Armor)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              private void tickAutoEat(ServerWorld world) {
+                  int bestSlot = -1;
+                  int bestNutrition = 0;
+
+                  for (int slot = 0; slot < this.storage.size(); slot++) {
+                      ItemStack stack = this.storage.getStack(slot);
+                      if (stack.isEmpty() || isUnsafeFood(stack)) {
+                          continue;
+                      }
+                      FoodComponent food = stack.get(DataComponentTypes.FOOD);
+                      if (food != null && food.nutrition() > bestNutrition) {
+                          bestNutrition = food.nutrition();
+                          bestSlot = slot;
+                      }
+                  }
+
+                  if (bestSlot < 0) {
+                      return;
+                  }
+
+                  ItemStack foodStack = this.storage.getStack(bestSlot);
+                  float healAmount = Math.max(4.0f, bestNutrition * 1.25f);
+                  this.heal(healAmount);
+                  foodStack.decrement(1);
+                  if (foodStack.isEmpty()) {
+                      this.storage.setStack(bestSlot, ItemStack.EMPTY);
+                  }
+                  this.storage.markDirty();
+                  this.eatCooldown = 40;
+
+                  SoundEvent eatSound = Registries.SOUND_EVENT.get(Identifier.ofVanilla("entity.generic.eat"));
+                  if (eatSound != null) {
+                      world.playSound(null, this.getX(), this.getY(), this.getZ(), eatSound, SoundCategory.NEUTRAL, 0.8f, 1.0f);
+                  }
+                  world.spawnParticles(ParticleTypes.HEART, this.getX(), this.getY() + 1.5, this.getZ(), 3, 0.3, 0.2, 0.3, 0.05);
+              }
+
+              private boolean isUnsafeFood(ItemStack stack) {
+                  return stack.isOf(Items.ROTTEN_FLESH)
+                          || stack.isOf(Items.SPIDER_EYE)
+                          || stack.isOf(Items.PUFFERFISH)
+                          || stack.isOf(Items.POISONOUS_POTATO)
+                          || stack.isOf(Items.SUSPICIOUS_STEW)
+                          || stack.isOf(Items.CHORUS_FRUIT);
+              }
+
+              private void tickAutoArmor() {
+                  EquipmentSlot[] armorSlots = {EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
+                  for (EquipmentSlot slot : armorSlots) {
+                      double currentScore = getArmorScore(this.getEquippedStack(slot), slot);
+                      int bestStorageSlot = -1;
+                      double bestScore = currentScore;
+
+                      for (int i = 0; i < this.storage.size(); i++) {
+                          double score = getArmorScore(this.storage.getStack(i), slot);
+                          if (score > 0.0 && score > bestScore + 0.01) {
+                              bestScore = score;
+                              bestStorageSlot = i;
+                          }
+                      }
+
+                      if (bestStorageSlot >= 0) {
+                          ItemStack oldArmor = this.getEquippedStack(slot).copy();
+                          ItemStack newArmor = this.storage.getStack(bestStorageSlot).copy();
+                          this.equipStack(slot, newArmor);
+                          this.storage.setStack(bestStorageSlot, oldArmor);
+                          this.storage.markDirty();
+                      }
+                  }
+              }
+
+              private double getArmorScore(ItemStack stack, EquipmentSlot slot) {
+                  if (stack.isEmpty()) {
+                      return 0.0;
+                  }
+                  EquippableComponent eq = stack.get(DataComponentTypes.EQUIPPABLE);
+                  if (eq == null || eq.slot() != slot) {
+                      return 0.0;
+                  }
+                  double[] score = new double[1];
+                  stack.applyAttributeModifiers(slot, (attr, mod) -> {
+                      if (attr.equals(EntityAttributes.ARMOR)) {
+                          score[0] += mod.value() * 10.0;
+                      } else if (attr.equals(EntityAttributes.ARMOR_TOUGHNESS)) {
+                          score[0] += mod.value() * 3.0;
+                      }
+                  });
+                  return score[0];
+              }
+
+              private int equipBestWeaponFromStorage() {
+                  double currentScore = getWeaponScore(this.getMainHandStack());
+                  int bestSlot = -1;
+                  double bestScore = currentScore;
+
+                  for (int i = 0; i < this.storage.size(); i++) {
+                      double score = getWeaponScore(this.storage.getStack(i));
+                      if (score > bestScore + 0.01) {
+                          bestScore = score;
+                          bestSlot = i;
+                      }
+                  }
+
+                  if (bestSlot >= 0) {
+                      swapMainHandWithStorage(bestSlot);
+                      return bestSlot;
+                  }
+                  return -1;
+              }
+
+              private double getWeaponScore(ItemStack stack) {
+                  if (stack.isEmpty()) {
+                      return 0.0;
+                  }
+                  double[] dmg = new double[1];
+                  stack.applyAttributeModifiers(EquipmentSlot.MAINHAND, (attr, mod) -> {
+                      if (attr.equals(EntityAttributes.ATTACK_DAMAGE)) {
+                          dmg[0] += mod.value();
+                      }
+                  });
+                  if (stack.isIn(ItemTags.SWORDS)) {
+                      return dmg[0] + 100.0;
+                  }
+                  if (stack.isIn(ItemTags.AXES)) {
+                      return dmg[0] + 50.0;
+                  }
+                  return dmg[0] > 0.0 ? dmg[0] : 0.0;
+              }
+
+              private void equipBestToolForBlock(BlockState state) {
+                  float currentScore = getToolScore(this.getMainHandStack(), state);
+                  int bestSlot = -1;
+                  float bestScore = currentScore;
+
+                  for (int i = 0; i < this.storage.size(); i++) {
+                      float score = getToolScore(this.storage.getStack(i), state);
+                      if (score > bestScore + 0.01f) {
+                          bestScore = score;
+                          bestSlot = i;
+                      }
+                  }
+
+                  if (bestSlot >= 0) {
+                      swapMainHandWithStorage(bestSlot);
+                  }
+              }
+
+              private float getToolScore(ItemStack stack, BlockState state) {
+                  if (stack.isEmpty()) {
+                      return 0.0f;
+                  }
+                  float speed = stack.getMiningSpeedMultiplier(state);
+                  if (stack.isSuitableFor(state)) {
+                      return speed + 100.0f;
+                  }
+                  return speed > 1.0f ? speed : 0.0f;
+              }
+
+              private void swapMainHandWithStorage(int slot) {
+                  if (slot < 0 || slot >= this.storage.size()) {
+                      return;
+                  }
+                  ItemStack inHand = this.getMainHandStack().copy();
+                  ItemStack inSlot = this.storage.getStack(slot).copy();
+                  this.setStackInHand(Hand.MAIN_HAND, inSlot);
+                  this.storage.setStack(slot, inHand);
+                  this.storage.markDirty();
+              }
+
+              private void restoreSavedTool() {
+                  if (this.savedToolSlot >= 0 && this.savedToolSlot < this.storage.size()) {
+                      swapMainHandWithStorage(this.savedToolSlot);
+                  }
+                  this.savedToolSlot = -1;
+              }
+          EOF
+
       - name: Block 25 - HelperEntity (Save/Load Data)
         shell: bash
         run: |
@@ -1772,12 +2285,24 @@ jobs:
                   view.putString("BuildFacing", this.buildFacing.name());
                   view.putString("HelperSkinId", this.getSkinId());
                   view.putBoolean("HelperSlimSkin", this.isSlimSkin());
+                  view.putBoolean("HideArmor", this.isArmorHidden());
+
+                  view.putBoolean("HasAreaPos1", this.areaPos1 != null);
+                  if (this.areaPos1 != null) {
+                      view.putInt("Area1X", this.areaPos1.getX());
+                      view.putInt("Area1Y", this.areaPos1.getY());
+                      view.putInt("Area1Z", this.areaPos1.getZ());
+                  }
+                  view.putBoolean("HasAreaPos2", this.areaPos2 != null);
+                  if (this.areaPos2 != null) {
+                      view.putInt("Area2X", this.areaPos2.getX());
+                      view.putInt("Area2Y", this.areaPos2.getY());
+                      view.putInt("Area2Z", this.areaPos2.getZ());
+                  }
 
                   StringBuilder filterBuilder = new StringBuilder();
                   for (Identifier id : this.mineFilter) {
-                      if (!filterBuilder.isEmpty()) {
-                          filterBuilder.append(',');
-                      }
+                      if (!filterBuilder.isEmpty()) filterBuilder.append(',');
                       filterBuilder.append(id.toString());
                   }
                   view.putString("MineFilter", filterBuilder.toString());
@@ -1798,6 +2323,18 @@ jobs:
                   );
                   this.mineRadius = view.getInt("MineRadius", 4);
                   this.autoTeleport = view.getBoolean("AutoTeleport", true);
+                  this.setArmorHidden(view.getBoolean("HideArmor", false));
+
+                  if (view.getBoolean("HasAreaPos1", false)) {
+                      this.areaPos1 = new BlockPos(view.getInt("Area1X", 0), view.getInt("Area1Y", 0), view.getInt("Area1Z", 0));
+                  } else {
+                      this.areaPos1 = null;
+                  }
+                  if (view.getBoolean("HasAreaPos2", false)) {
+                      this.areaPos2 = new BlockPos(view.getInt("Area2X", 0), view.getInt("Area2Y", 0), view.getInt("Area2Z", 0));
+                  } else {
+                      this.areaPos2 = null;
+                  }
 
                   String skinId = view.getString("HelperSkinId", "");
                   boolean slimSkin = view.getBoolean("HelperSlimSkin", false);
@@ -1828,9 +2365,7 @@ jobs:
                   if (!filterStr.isEmpty()) {
                       for (String part : filterStr.split(",")) {
                           Identifier id = Identifier.tryParse(part.trim());
-                          if (id != null) {
-                              this.mineFilter.add(id);
-                          }
+                          if (id != null) this.mineFilter.add(id);
                       }
                   }
 
@@ -1870,6 +2405,7 @@ jobs:
           import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
           import net.minecraft.block.Block;
           import net.minecraft.command.CommandRegistryAccess;
+          import net.minecraft.command.argument.BlockPosArgumentType;
           import net.minecraft.command.argument.BlockStateArgumentType;
           import net.minecraft.entity.SpawnReason;
           import net.minecraft.item.BlockItem;
@@ -1950,6 +2486,38 @@ jobs:
                                                   .executes(ctx -> setAutoTeleport(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), true)))
                                           .then(CommandManager.literal("off")
                                                   .executes(ctx -> setAutoTeleport(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), false)))))
+                          .then(CommandManager.literal("armor")
+                                  .then(CommandManager.argument("name", StringArgumentType.string())
+                                          .suggests(HelperCommands::suggestHelperNames)
+                                          .then(CommandManager.literal("hide")
+                                                  .executes(ctx -> setArmorHidden(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), true)))
+                                          .then(CommandManager.literal("show")
+                                                  .executes(ctx -> setArmorHidden(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), false)))
+                                          .then(CommandManager.literal("toggle")
+                                                  .executes(ctx -> toggleArmorHidden(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))))
+                          .then(CommandManager.literal("area")
+                                  .then(CommandManager.argument("name", StringArgumentType.string())
+                                          .suggests(HelperCommands::suggestHelperNames)
+                                          .then(CommandManager.literal("pos1")
+                                                  .executes(ctx -> setAreaCorner(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), 1, null))
+                                                  .then(CommandManager.argument("pos", BlockPosArgumentType.blockPos())
+                                                          .executes(ctx -> setAreaCorner(
+                                                                  ctx.getSource(),
+                                                                  unquote(StringArgumentType.getString(ctx, "name")),
+                                                                  1,
+                                                                  BlockPosArgumentType.getBlockPos(ctx, "pos")))))
+                                          .then(CommandManager.literal("pos2")
+                                                  .executes(ctx -> setAreaCorner(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), 2, null))
+                                                  .then(CommandManager.argument("pos", BlockPosArgumentType.blockPos())
+                                                          .executes(ctx -> setAreaCorner(
+                                                                  ctx.getSource(),
+                                                                  unquote(StringArgumentType.getString(ctx, "name")),
+                                                                  2,
+                                                                  BlockPosArgumentType.getBlockPos(ctx, "pos")))))
+                                          .then(CommandManager.literal("info")
+                                                  .executes(ctx -> showAreaInfo(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))
+                                          .then(CommandManager.literal("clear")
+                                                  .executes(ctx -> clearArea(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))))
                           .then(CommandManager.literal("mineblock")
                                   .then(CommandManager.argument("name", StringArgumentType.string())
                                           .suggests(HelperCommands::suggestHelperNames)
@@ -2173,13 +2741,92 @@ jobs:
                   return 1;
               }
 
+              private static int setArmorHidden(ServerCommandSource source, String name, boolean hidden) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  helper.setArmorHidden(hidden);
+                  HelperNetworking.syncSkinToTracking(helper);
+                  if (source.getPlayer() != null) {
+                      HelperNetworking.syncSkinToPlayer(helper, source.getPlayer());
+                  }
+                  source.sendFeedback(() -> Text.literal("§a[" + helper.getHelperLabel() + "] §fТекстура брони: " + (hidden ? "§cСКРЫТА" : "§aВИДНА")), false);
+                  return 1;
+              }
+
+              private static int toggleArmorHidden(ServerCommandSource source, String name) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  return setArmorHidden(source, name, !helper.isArmorHidden());
+              }
+
+              private static int setAreaCorner(ServerCommandSource source, String name, int corner, @Nullable BlockPos explicitPos) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  BlockPos pos = explicitPos != null ? explicitPos : BlockPos.ofFloored(source.getPosition());
+                  if (corner == 1) {
+                      helper.setAreaPos1(pos);
+                  } else {
+                      helper.setAreaPos2(pos);
+                  }
+                  source.sendFeedback(() -> Text.literal(
+                          "§a[" + helper.getHelperLabel() + "] §fТочка pos" + corner + " установлена: §e"
+                                  + pos.getX() + " " + pos.getY() + " " + pos.getZ()
+                  ), false);
+                  if (helper.hasArea()) {
+                      showAreaInfo(source, name);
+                  }
+                  return 1;
+              }
+
+              private static int showAreaInfo(ServerCommandSource source, String name) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  if (!helper.hasArea()) {
+                      source.sendFeedback(() -> Text.literal("§7[" + helper.getHelperLabel() + "] Область не задана (используется радиус копки)."), false);
+                      return 1;
+                  }
+                  BlockPos a = helper.getAreaPos1();
+                  BlockPos b = helper.getAreaPos2();
+                  int dx = Math.abs(a.getX() - b.getX()) + 1;
+                  int dy = Math.abs(a.getY() - b.getY()) + 1;
+                  int dz = Math.abs(a.getZ() - b.getZ()) + 1;
+                  long volume = (long) dx * dy * dz;
+                  source.sendFeedback(() -> Text.literal(
+                          "§b[" + helper.getHelperLabel() + "] Область: §e" + dx + "×" + dy + "×" + dz + " §7(" + volume + " блоков) "
+                                  + "§f[" + a.getX() + "," + a.getY() + "," + a.getZ() + "] → [" + b.getX() + "," + b.getY() + "," + b.getZ() + "]"
+                  ), false);
+                  return 1;
+              }
+
+              private static int clearArea(ServerCommandSource source, String name) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  helper.clearArea();
+                  source.sendFeedback(() -> Text.literal("§a[" + helper.getHelperLabel() + "] §fОбласть копки сброшена — снова копает по радиусу."), false);
+                  return 1;
+              }
+
               private static int openHelperInv(ServerCommandSource source, String name) {
                   ServerPlayerEntity player = source.getPlayer();
                   if (player == null) {
                       source.sendError(Text.literal("Эту команду может вызывать только игрок."));
                       return 0;
                   }
-
                   HelperEntity helper = findHelperByName(source.getWorld(), name);
                   if (helper == null) {
                       source.sendError(Text.literal("Помощник '" + name + "' не найден."));
@@ -2189,7 +2836,6 @@ jobs:
                       source.sendError(Text.literal("Подойдите ближе к помощнику (в пределах 12 блоков) или телепортируйте его через /helper tp " + quoteIfNeeded(name)));
                       return 0;
                   }
-
                   helper.openInventoryScreen(player);
                   return 1;
               }
@@ -2533,6 +3179,7 @@ jobs:
           import net.minecraft.client.util.math.MatrixStack;
           import net.minecraft.entity.player.PlayerSkinType;
           import net.minecraft.entity.player.SkinTextures;
+          import net.minecraft.item.ItemStack;
           import net.minecraft.util.AssetInfo;
           import net.minecraft.util.Identifier;
 
@@ -2549,8 +3196,8 @@ jobs:
               private final PlayerEntityModel wideModel;
               private final PlayerEntityModel slimModel;
 
-              public static void setClientSkin(int entityId, String skinId, boolean slim) {
-                  CLIENT_SKINS.put(entityId, new SyncedSkin(skinId, slim));
+              public static void setClientSkin(int entityId, String skinId, boolean slim, boolean hideArmor) {
+                  CLIENT_SKINS.put(entityId, new SyncedSkin(skinId, slim, hideArmor));
               }
 
               public static void clearClientSkins() {
@@ -2572,7 +3219,7 @@ jobs:
                   this.addFeature(new ArmorFeatureRenderer<>(this, armorModels, context.getEquipmentRenderer()));
               }
 
-              private record SyncedSkin(String skinId, boolean slim) {
+              private record SyncedSkin(String skinId, boolean slim, boolean hideArmor) {
               }
           EOF
 
@@ -2712,10 +3359,11 @@ jobs:
                   ClientPlayNetworking.registerGlobalReceiver(
                           HelperNetworking.SyncHelperSkinS2CPayload.ID,
                           (payload, context) -> context.client().execute(() -> {
-                              HelperEntityRenderer.setClientSkin(payload.entityId(), payload.skinId(), payload.slim());
+                              HelperEntityRenderer.setClientSkin(payload.entityId(), payload.skinId(), payload.slim(), payload.hideArmor());
                               if (context.client().world != null
                                       && context.client().world.getEntityById(payload.entityId()) instanceof HelperEntity helper) {
                                   helper.setSkin(payload.skinId(), payload.slim());
+                                  helper.setArmorHidden(payload.hideArmor());
                               }
                           })
                   );
@@ -3167,6 +3815,7 @@ jobs:
 
               private ButtonWidget prevPageButton;
               private ButtonWidget nextPageButton;
+              private ButtonWidget armorToggleButton;
 
               public HelperScreen(HelperScreenHandler handler, PlayerInventory inventory, Text title) {
                   super(handler, inventory, title);
@@ -3192,6 +3841,16 @@ jobs:
                           this.client.interactionManager.clickButton(this.handler.syncId, 1);
                       }
                   }).dimensions(this.x + 178, this.y + 4, 44, 15).build());
+
+                  this.armorToggleButton = this.addDrawableChild(ButtonWidget.builder(getArmorButtonText(), button -> {
+                      if (this.client != null && this.client.interactionManager != null) {
+                          this.client.interactionManager.clickButton(this.handler.syncId, 2);
+                      }
+                  }).dimensions(this.x + 150, this.y + 130, 72, 13).build());
+              }
+
+              private Text getArmorButtonText() {
+                  return Text.literal(this.handler.isArmorHidden() ? "Броня: СКР" : "Броня: ВКЛ");
               }
 
               @Override
@@ -3230,7 +3889,7 @@ jobs:
                   int fromSlot = page * HelperScreenHandler.PAGE_SIZE + 1;
                   int toSlot = fromSlot + HelperScreenHandler.PAGE_SIZE - 1;
                   String pageText = "Слоты " + fromSlot + "-" + toSlot + " / 100 (Стр. " + (page + 1) + "/2)";
-                  context.drawText(this.textRenderer, pageText, 36, 119, 0xFF404040, false);
+                  context.drawText(this.textRenderer, pageText, 36, 118, 0xFF404040, false);
 
                   context.drawText(this.textRenderer, this.playerInventoryTitle, this.playerInventoryTitleX, this.playerInventoryTitleY, 0xFF404040, false);
               }
@@ -3243,6 +3902,9 @@ jobs:
                   }
                   if (this.nextPageButton != null) {
                       this.nextPageButton.active = page < HelperScreenHandler.TOTAL_PAGES - 1;
+                  }
+                  if (this.armorToggleButton != null) {
+                      this.armorToggleButton.setMessage(getArmorButtonText());
                   }
 
                   super.render(context, mouseX, mouseY, deltaTicks);
@@ -3453,7 +4115,7 @@ jobs:
       - name: Upload Mod Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: helperbot-2.1.0-1.21.10-fabric
+          name: helperbot-2.2.0-1.21.10-fabric
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar
