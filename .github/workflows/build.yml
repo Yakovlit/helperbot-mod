@@ -1643,6 +1643,51 @@ jobs:
           }
           EOF
 
+      - name: Block 08 - HelperTask.java
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/entity/HelperTask.java
+          package com.helperbot.entity;
+
+          public enum HelperTask {
+              IDLE("Ожидание"),
+              FOLLOW("Следование за игроком"),
+              CHUNKLOAD("Прогрузка фермы"),
+              FIGHT("Бой с мобами"),
+              MINE("Копка ресурсов"),
+              BUILD("Строительство"),
+              RAID_FARM("Ферма рейдов"),
+              FISHING("Рыбалка");
+
+              private final String displayName;
+
+              HelperTask(String displayName) {
+                  this.displayName = displayName;
+              }
+
+              public String getDisplayName() {
+                  return displayName;
+              }
+
+              public HelperTask next() {
+                  HelperTask[] values = values();
+                  return values[(this.ordinal() + 1) % values.length];
+              }
+
+              public static HelperTask fromString(String value) {
+                  if (value == null) {
+                      return IDLE;
+                  }
+                  try {
+                      return HelperTask.valueOf(value.toUpperCase());
+                  } catch (IllegalArgumentException e) {
+                      return IDLE;
+                  }
+              }
+          }
+          EOF
+
       - name: Block 09 - ChunkLoadManager (1/2)
         shell: bash
         run: |
