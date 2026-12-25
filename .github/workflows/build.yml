@@ -1,4 +1,4 @@
-name: Build HelperBot Mod v2.2.0 (1.21.10 Fabric)
+name: Build HelperBot Mod v2.3.0 (1.21.10 Fabric)
 
 on:
   push:
@@ -46,7 +46,7 @@ jobs:
           loader_version=0.17.3
           fabric_version=0.138.4+1.21.10
 
-          mod_version=2.2.0
+          mod_version=2.3.0
           maven_group=com.helperbot
           archives_base_name=helperbot
           EOF
@@ -104,7 +104,7 @@ jobs:
             "id": "helperbot",
             "version": "${version}",
             "name": "Helper Bot",
-            "description": "Помощник со 100-слотовым инвентарём, настройками прямо в GUI, удалённым списком помощников с превью инвентаря, бронёй, фильтром копки, прогрузкой ферм, боем, строительством и выбором скинов.",
+            "description": "Помощник со 100-слотовым инвентарём, настройками прямо в GUI, удалённым списком помощников с превью инвентаря, бронёй, фильтром копки, прогрузкой ферм, фермой рейдов, рыбалкой, автокрафтом из сундуков, боем, строительством и выбором скинов.",
             "authors": [
               "CustomMod"
             ],
@@ -546,7 +546,6 @@ jobs:
           import net.minecraft.network.codec.PacketCodec;
           import net.minecraft.network.codec.PacketCodecs;
           import net.minecraft.network.packet.CustomPayload;
-          import net.minecraft.network.packet.s2c.play.PositionFlag;
           import net.minecraft.server.MinecraftServer;
           import net.minecraft.server.network.ServerPlayerEntity;
           import net.minecraft.server.world.ServerWorld;
@@ -847,7 +846,17 @@ jobs:
                       int buildParam1,
                       int buildParam2,
                       String statusMessage,
-                      int chunkloadRadius
+                      int chunkloadRadius,
+                      int raidPauseSeconds,
+                      int craftRadius,
+                      String craftInputId,
+                      String craftInputName,
+                      String craftTargetId,
+                      String craftTargetName,
+                      boolean craftToDeposit,
+                      int craftChestsFound,
+                      int craftRecipesFound,
+                      int craftTotalCrafted
               ) {
                   public static void write(RegistryByteBuf buf, HelperPanelSnapshot s) {
                       writeUuid(buf, s.uuid);
@@ -885,6 +894,16 @@ jobs:
                       buf.writeInt(s.buildParam2);
                       buf.writeString(safe(s.statusMessage));
                       buf.writeInt(s.chunkloadRadius);
+                      buf.writeInt(s.raidPauseSeconds);
+                      buf.writeInt(s.craftRadius);
+                      buf.writeString(safe(s.craftInputId));
+                      buf.writeString(safe(s.craftInputName));
+                      buf.writeString(safe(s.craftTargetId));
+                      buf.writeString(safe(s.craftTargetName));
+                      buf.writeBoolean(s.craftToDeposit);
+                      buf.writeInt(s.craftChestsFound);
+                      buf.writeInt(s.craftRecipesFound);
+                      buf.writeInt(s.craftTotalCrafted);
                   }
 
                   public static HelperPanelSnapshot read(RegistryByteBuf buf) {
@@ -923,564 +942,16 @@ jobs:
                               buf.readInt(),
                               buf.readInt(),
                               buf.readString(),
-                              buf.readInt()
-                      );
-                  }
-              }
-
-              public record SpawnHelperC2SPayload(String name, String skinId, boolean slim) implements CustomPayload {
-                  public static final CustomPayload.Id<SpawnHelperC2SPayload> ID =
-                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "spawn_helper"));
-
-                  public static final PacketCodec<RegistryByteBuf, SpawnHelperC2SPayload> CODEC = PacketCodec.tuple(
-                          PacketCodecs.STRING, SpawnHelperC2SPayload::name,
-                          PacketCodecs.STRING, SpawnHelperC2SPayload::skinId,
-                          PacketCodecs.BOOLEAN, SpawnHelperC2SPayload::slim,
-                          SpawnHelperC2SPayload::new
-                  );
-
-                  @Override
-                  public Id<? extends CustomPayload> getId() {
-                      return ID;
-                  }
-              }
-
-              public record RequestHelperListC2SPayload() implements CustomPayload {
-                  public static final CustomPayload.Id<RequestHelperListC2SPayload> ID =
-                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "request_helper_list"));
-
-                  public static final PacketCodec<RegistryByteBuf, RequestHelperListC2SPayload> CODEC =
-                          PacketCodec.unit(new RequestHelperListC2SPayload());
-
-                  @Override
-                  public Id<? extends CustomPayload> getId() {
-                      return ID;
-                  }
-              }
-
-              public record OpenHelperInventoryC2SPayload(UUID uuid, int initialTab) implements CustomPayload {
-                  public static final CustomPayload.Id<OpenHelperInventoryC2SPayload> ID =
-                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "open_helper_inv"));
-
-                  public static final PacketCodec<RegistryByteBuf, OpenHelperInventoryC2SPayload> CODEC = PacketCodec.ofStatic(
-                          (buf, p) -> {
-                              writeUuid(buf, p.uuid);
-                              buf.writeInt(p.initialTab);
-                          },
-                          buf -> new OpenHelperInventoryC2SPayload(readUuid(buf), buf.readInt())
-                  );
-
-                  @Override
-                  public Id<? extends CustomPayload> getId() {
-                      return ID;
-                  }
-              }
-
-              public record UpdateHelperSettingC2SPayload(UUID uuid, String key, int value) implements CustomPayload {
-                  public static final CustomPayload.Id<UpdateHelperSettingC2SPayload> ID =
-                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "update_helper_setting"));
-
-                  public static final PacketCodec<RegistryByteBuf, UpdateHelperSettingC2SPayload> CODEC = PacketCodec.ofStatic(
-                          (buf, p) -> {
-                              writeUuid(buf, p.uuid);
-                              buf.writeString(safe(p.key));
-                              buf.writeInt(p.value);
-                          },
-                          buf -> new UpdateHelperSettingC2SPayload(readUuid(buf), buf.readString(), buf.readInt())
-                  );
-
-                  @Override
-                  public Id<? extends CustomPayload> getId() {
-                      return ID;
-                  }
-              }
-
-              public record TeleportHelperC2SPayload(UUID uuid) implements CustomPayload {
-                  public static final CustomPayload.Id<TeleportHelperC2SPayload> ID =
-                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "teleport_helper"));
-
-                  public static final PacketCodec<RegistryByteBuf, TeleportHelperC2SPayload> CODEC = PacketCodec.ofStatic(
-                          (buf, p) -> writeUuid(buf, p.uuid),
-                          buf -> new TeleportHelperC2SPayload(readUuid(buf))
-                  );
-
-                  @Override
-                  public Id<? extends CustomPayload> getId() {
-                      return ID;
-                  }
-              }
-
-              public record OpenSpawnMenuS2CPayload() implements CustomPayload {
-                  public static final CustomPayload.Id<OpenSpawnMenuS2CPayload> ID =
-                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "open_spawn_menu"));
-
-                  public static final PacketCodec<RegistryByteBuf, OpenSpawnMenuS2CPayload> CODEC =
-                          PacketCodec.unit(new OpenSpawnMenuS2CPayload());
-
-                  @Override
-                  public Id<? extends CustomPayload> getId() {
-                      return ID;
-                  }
-              }
-
-              public record SyncHelperSkinS2CPayload(int entityId, String skinId, boolean slim, boolean hideArmor) implements CustomPayload {
-                  public static final CustomPayload.Id<SyncHelperSkinS2CPayload> ID =
-                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "sync_helper_skin"));
-
-                  public static final PacketCodec<RegistryByteBuf, SyncHelperSkinS2CPayload> CODEC = PacketCodec.tuple(
-                          PacketCodecs.INTEGER, SyncHelperSkinS2CPayload::entityId,
-                          PacketCodecs.STRING, SyncHelperSkinS2CPayload::skinId,
-                          PacketCodecs.BOOLEAN, SyncHelperSkinS2CPayload::slim,
-                          PacketCodecs.BOOLEAN, SyncHelperSkinS2CPayload::hideArmor,
-                          SyncHelperSkinS2CPayload::new
-                  );
-
-                  @Override
-                  public Id<? extends CustomPayload> getId() {
-                      return ID;
-                  }
-              }
-
-              public record HelperListS2CPayload(List<HelperSummary> helpers) implements CustomPayload {
-                  public static final CustomPayload.Id<HelperListS2CPayload> ID =
-                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "helper_list"));
-
-                  public static final PacketCodec<RegistryByteBuf, HelperListS2CPayload> CODEC = PacketCodec.ofStatic(
-                          (buf, p) -> {
-                              buf.writeInt(p.helpers.size());
-                              for (HelperSummary s : p.helpers) {
-                                  HelperSummary.write(buf, s);
-                              }
-                          },
-                          buf -> {
-                              int count = Math.max(0, Math.min(256, buf.readInt()));
-                              List<HelperSummary> list = new ArrayList<>(count);
-                              for (int i = 0; i < count; i++) {
-                                  list.add(HelperSummary.read(buf));
-                              }
-                              return new HelperListS2CPayload(list);
-                          }
-                  );
-
-                  @Override
-                  public Id<? extends CustomPayload> getId() {
-                      return ID;
-                  }
-              }
-
-              public record SyncHelperPanelS2CPayload(HelperPanelSnapshot snapshot) implements CustomPayload {
-                  public static final CustomPayload.Id<SyncHelperPanelS2CPayload> ID =
-                          new CustomPayload.Id<>(Identifier.of(HelperBotMod.MOD_ID, "sync_helper_panel"));
-
-                  public static final PacketCodec<RegistryByteBuf, SyncHelperPanelS2CPayload> CODEC = PacketCodec.ofStatic(
-                          (buf, p) -> HelperPanelSnapshot.write(buf, p.snapshot),
-                          buf -> new SyncHelperPanelS2CPayload(HelperPanelSnapshot.read(buf))
-                  );
-
-                  @Override
-                  public Id<? extends CustomPayload> getId() {
-                      return ID;
-                  }
-              }
-          }
-          EOF
-
-      - name: Block 07 - HelperNetworking.java
-        shell: bash
-        run: |
-          set -e
-          cat << 'EOF' > src/main/java/com/helperbot/network/HelperNetworking.java
-          package com.helperbot.network;
-
-          import com.helperbot.HelperBotMod;
-          import com.helperbot.command.HelperCommands;
-          import com.helperbot.entity.HelperEntity;
-          import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
-          import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
-          import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
-          import net.minecraft.entity.Entity;
-          import net.minecraft.item.ItemStack;
-          import net.minecraft.network.RegistryByteBuf;
-          import net.minecraft.network.codec.PacketCodec;
-          import net.minecraft.network.codec.PacketCodecs;
-          import net.minecraft.network.packet.CustomPayload;
-          import net.minecraft.network.packet.s2c.play.PositionFlag;
-          import net.minecraft.server.MinecraftServer;
-          import net.minecraft.server.network.ServerPlayerEntity;
-          import net.minecraft.server.world.ServerWorld;
-          import net.minecraft.text.Text;
-          import net.minecraft.util.Identifier;
-          import org.jetbrains.annotations.Nullable;
-
-          import java.util.ArrayList;
-          import java.util.Comparator;
-          import java.util.List;
-          import java.util.Set;
-          import java.util.UUID;
-
-          public final class HelperNetworking {
-              private HelperNetworking() {
-              }
-
-              public static void registerPayloads() {
-                  PayloadTypeRegistry.playC2S().register(SpawnHelperC2SPayload.ID, SpawnHelperC2SPayload.CODEC);
-                  PayloadTypeRegistry.playC2S().register(RequestHelperListC2SPayload.ID, RequestHelperListC2SPayload.CODEC);
-                  PayloadTypeRegistry.playC2S().register(OpenHelperInventoryC2SPayload.ID, OpenHelperInventoryC2SPayload.CODEC);
-                  PayloadTypeRegistry.playC2S().register(UpdateHelperSettingC2SPayload.ID, UpdateHelperSettingC2SPayload.CODEC);
-                  PayloadTypeRegistry.playC2S().register(TeleportHelperC2SPayload.ID, TeleportHelperC2SPayload.CODEC);
-
-                  PayloadTypeRegistry.playS2C().register(OpenSpawnMenuS2CPayload.ID, OpenSpawnMenuS2CPayload.CODEC);
-                  PayloadTypeRegistry.playS2C().register(SyncHelperSkinS2CPayload.ID, SyncHelperSkinS2CPayload.CODEC);
-                  PayloadTypeRegistry.playS2C().register(HelperListS2CPayload.ID, HelperListS2CPayload.CODEC);
-                  PayloadTypeRegistry.playS2C().register(SyncHelperPanelS2CPayload.ID, SyncHelperPanelS2CPayload.CODEC);
-              }
-
-              public static void registerServerReceivers() {
-                  ServerPlayNetworking.registerGlobalReceiver(SpawnHelperC2SPayload.ID, (payload, context) -> {
-                      ServerPlayerEntity player = context.player();
-                      context.server().execute(() -> {
-                          if (player != null && player.getEntityWorld() instanceof ServerWorld world) {
-                              HelperCommands.spawnHelperFromPacket(world, player, payload.name(), payload.skinId(), payload.slim());
-                          }
-                      });
-                  });
-
-                  ServerPlayNetworking.registerGlobalReceiver(RequestHelperListC2SPayload.ID, (payload, context) -> {
-                      ServerPlayerEntity player = context.player();
-                      context.server().execute(() -> {
-                          if (player != null) {
-                              sendHelperList(player);
-                          }
-                      });
-                  });
-
-                  ServerPlayNetworking.registerGlobalReceiver(OpenHelperInventoryC2SPayload.ID, (payload, context) -> {
-                      ServerPlayerEntity player = context.player();
-                      context.server().execute(() -> {
-                          if (player == null) {
-                              return;
-                          }
-                          HelperEntity helper = findHelperByUuid(context.server(), payload.uuid());
-                          if (helper == null) {
-                              player.sendMessage(Text.literal("§cПомощник не найден (возможно, он удалён или его чанк не загружен)."), false);
-                              sendHelperList(player);
-                              return;
-                          }
-                          helper.openInventoryScreen(player, payload.initialTab());
-                      });
-                  });
-
-                  ServerPlayNetworking.registerGlobalReceiver(UpdateHelperSettingC2SPayload.ID, (payload, context) -> {
-                      ServerPlayerEntity player = context.player();
-                      context.server().execute(() -> {
-                          if (player == null) {
-                              return;
-                          }
-                          HelperEntity helper = findHelperByUuid(context.server(), payload.uuid());
-                          if (helper == null) {
-                              player.sendMessage(Text.literal("§cПомощник не найден (возможно, он удалён или его чанк не загружен)."), false);
-                              player.closeHandledScreen();
-                              sendHelperList(player);
-                              return;
-                          }
-                          helper.applySettingFromGui(player, payload.key(), payload.value());
-                          HelperEntity current = findHelperByUuid(context.server(), payload.uuid());
-                          if (current != null) {
-                              sendHelperPanel(player, current);
-                          } else {
-                              player.closeHandledScreen();
-                              sendHelperList(player);
-                          }
-                      });
-                  });
-
-                  ServerPlayNetworking.registerGlobalReceiver(TeleportHelperC2SPayload.ID, (payload, context) -> {
-                      ServerPlayerEntity player = context.player();
-                      context.server().execute(() -> {
-                          if (player == null) {
-                              return;
-                          }
-                          HelperEntity helper = findHelperByUuid(context.server(), payload.uuid());
-                          if (helper == null) {
-                              player.sendMessage(Text.literal("§cПомощник не найден в загруженных чанках."), false);
-                              sendHelperList(player);
-                              return;
-                          }
-                          ServerWorld targetWorld = player.getEntityWorld();
-                          String label = helper.getHelperLabel();
-                          if (helper.getEntityWorld() == targetWorld) {
-                              helper.requestTeleport(player.getX(), player.getY(), player.getZ());
-                              helper.setHomePos(player.getBlockPos());
-                          } else {
-                              helper.teleport(targetWorld, player.getX(), player.getY(), player.getZ(), Set.of(), player.getYaw(), 0.0f, false);
-                              HelperEntity moved = findHelperByUuid(context.server(), payload.uuid());
-                              if (moved != null) {
-                                  moved.setHomePos(player.getBlockPos());
-                              }
-                          }
-                          player.sendMessage(Text.literal("§aПомощник '§e" + label + "§a' телепортирован к вам."), true);
-                          sendHelperList(player);
-                      });
-                  });
-              }
-
-              @Nullable
-              public static HelperEntity findHelperByUuid(MinecraftServer server, UUID uuid) {
-                  for (ServerWorld world : server.getWorlds()) {
-                      Entity entity = world.getEntity(uuid);
-                      if (entity instanceof HelperEntity helper && helper.isAlive() && !helper.isRemoved()) {
-                          return helper;
-                      }
-                  }
-                  return null;
-              }
-
-              public static void sendHelperList(ServerPlayerEntity player) {
-                  if (!ServerPlayNetworking.canSend(player, HelperListS2CPayload.ID)) {
-                      return;
-                  }
-                  MinecraftServer server = player.getEntityWorld().getServer();
-                  List<HelperSummary> summaries = new ArrayList<>();
-                  for (ServerWorld world : server.getWorlds()) {
-                      List<? extends HelperEntity> helpers = world.getEntitiesByType(
-                              HelperBotMod.HELPER_ENTITY_TYPE,
-                              e -> e.isAlive() && !e.isRemoved()
-                      );
-                      for (HelperEntity helper : helpers) {
-                          summaries.add(helper.buildSummary(player));
-                      }
-                  }
-                  summaries.sort(Comparator.comparing(s -> s.name().toLowerCase()));
-                  ServerPlayNetworking.send(player, new HelperListS2CPayload(summaries));
-              }
-
-              public static void sendHelperPanel(ServerPlayerEntity player, HelperEntity helper) {
-                  if (!ServerPlayNetworking.canSend(player, SyncHelperPanelS2CPayload.ID)) {
-                      return;
-                  }
-                  ServerPlayNetworking.send(player, new SyncHelperPanelS2CPayload(helper.buildPanelSnapshot(player)));
-              }
-
-              public static void syncSkinToPlayer(HelperEntity helper, ServerPlayerEntity player) {
-                  if (ServerPlayNetworking.canSend(player, SyncHelperSkinS2CPayload.ID)) {
-                      ServerPlayNetworking.send(player, new SyncHelperSkinS2CPayload(
-                              helper.getId(),
-                              helper.getSkinId(),
-                              helper.isSlimSkin(),
-                              helper.isArmorHidden()
-                      ));
-                  }
-              }
-
-              public static void syncSkinToTracking(HelperEntity helper) {
-                  if (!(helper.getEntityWorld() instanceof ServerWorld)) {
-                      return;
-                  }
-                  SyncHelperSkinS2CPayload payload = new SyncHelperSkinS2CPayload(
-                          helper.getId(),
-                          helper.getSkinId(),
-                          helper.isSlimSkin(),
-                          helper.isArmorHidden()
-                  );
-                  for (ServerPlayerEntity tracker : PlayerLookup.tracking(helper)) {
-                      if (ServerPlayNetworking.canSend(tracker, SyncHelperSkinS2CPayload.ID)) {
-                          ServerPlayNetworking.send(tracker, payload);
-                      }
-                  }
-              }
-
-              private static String safe(@Nullable String s) {
-                  return s == null ? "" : s;
-              }
-
-              private static void writeUuid(RegistryByteBuf buf, UUID uuid) {
-                  buf.writeLong(uuid.getMostSignificantBits());
-                  buf.writeLong(uuid.getLeastSignificantBits());
-              }
-
-              private static UUID readUuid(RegistryByteBuf buf) {
-                  return new UUID(buf.readLong(), buf.readLong());
-              }
-
-              public record HelperSummary(
-                      UUID uuid,
-                      String name,
-                      String skinId,
-                      boolean slim,
-                      boolean hideArmor,
-                      String taskName,
-                      String taskLabel,
-                      float health,
-                      float maxHealth,
-                      int usedSlots,
-                      int x,
-                      int y,
-                      int z,
-                      String dimension,
-                      int distance,
-                      List<ItemStack> previewItems
-              ) {
-                  public static void write(RegistryByteBuf buf, HelperSummary s) {
-                      writeUuid(buf, s.uuid);
-                      buf.writeString(safe(s.name));
-                      buf.writeString(safe(s.skinId));
-                      buf.writeBoolean(s.slim);
-                      buf.writeBoolean(s.hideArmor);
-                      buf.writeString(safe(s.taskName));
-                      buf.writeString(safe(s.taskLabel));
-                      buf.writeFloat(s.health);
-                      buf.writeFloat(s.maxHealth);
-                      buf.writeInt(s.usedSlots);
-                      buf.writeInt(s.x);
-                      buf.writeInt(s.y);
-                      buf.writeInt(s.z);
-                      buf.writeString(safe(s.dimension));
-                      buf.writeInt(s.distance);
-                      buf.writeInt(s.previewItems.size());
-                      for (ItemStack stack : s.previewItems) {
-                          ItemStack.OPTIONAL_PACKET_CODEC.encode(buf, stack == null ? ItemStack.EMPTY : stack);
-                      }
-                  }
-
-                  public static HelperSummary read(RegistryByteBuf buf) {
-                      UUID uuid = readUuid(buf);
-                      String name = buf.readString();
-                      String skinId = buf.readString();
-                      boolean slim = buf.readBoolean();
-                      boolean hideArmor = buf.readBoolean();
-                      String taskName = buf.readString();
-                      String taskLabel = buf.readString();
-                      float health = buf.readFloat();
-                      float maxHealth = buf.readFloat();
-                      int usedSlots = buf.readInt();
-                      int x = buf.readInt();
-                      int y = buf.readInt();
-                      int z = buf.readInt();
-                      String dimension = buf.readString();
-                      int distance = buf.readInt();
-                      int itemCount = Math.max(0, Math.min(16, buf.readInt()));
-                      List<ItemStack> items = new ArrayList<>(itemCount);
-                      for (int i = 0; i < itemCount; i++) {
-                          items.add(ItemStack.OPTIONAL_PACKET_CODEC.decode(buf));
-                      }
-                      return new HelperSummary(
-                              uuid, name, skinId, slim, hideArmor, taskName, taskLabel,
-                              health, maxHealth, usedSlots, x, y, z, dimension, distance, items
-                      );
-                  }
-              }
-
-              public record HelperPanelSnapshot(
-                      UUID uuid,
-                      String name,
-                      String skinId,
-                      boolean slim,
-                      boolean hideArmor,
-                      String taskName,
-                      float health,
-                      float maxHealth,
-                      int usedSlots,
-                      int x,
-                      int y,
-                      int z,
-                      String dimension,
-                      String mineMode,
-                      int mineRadius,
-                      int tunnelWidth,
-                      int tunnelHeight,
-                      int tunnelLength,
-                      int stairTargetY,
-                      boolean autoTeleport,
-                      boolean autoTorch,
-                      boolean sealFluids,
-                      boolean toolDurability,
-                      boolean showAreaBorder,
-                      boolean hasArea,
-                      String areaText,
-                      boolean hasDeposit,
-                      String depositText,
-                      int whitelistCount,
-                      int blacklistCount,
-                      String buildShape,
-                      int buildParam1,
-                      int buildParam2,
-                      String statusMessage,
-                      int chunkloadRadius
-              ) {
-                  public static void write(RegistryByteBuf buf, HelperPanelSnapshot s) {
-                      writeUuid(buf, s.uuid);
-                      buf.writeString(safe(s.name));
-                      buf.writeString(safe(s.skinId));
-                      buf.writeBoolean(s.slim);
-                      buf.writeBoolean(s.hideArmor);
-                      buf.writeString(safe(s.taskName));
-                      buf.writeFloat(s.health);
-                      buf.writeFloat(s.maxHealth);
-                      buf.writeInt(s.usedSlots);
-                      buf.writeInt(s.x);
-                      buf.writeInt(s.y);
-                      buf.writeInt(s.z);
-                      buf.writeString(safe(s.dimension));
-                      buf.writeString(safe(s.mineMode));
-                      buf.writeInt(s.mineRadius);
-                      buf.writeInt(s.tunnelWidth);
-                      buf.writeInt(s.tunnelHeight);
-                      buf.writeInt(s.tunnelLength);
-                      buf.writeInt(s.stairTargetY);
-                      buf.writeBoolean(s.autoTeleport);
-                      buf.writeBoolean(s.autoTorch);
-                      buf.writeBoolean(s.sealFluids);
-                      buf.writeBoolean(s.toolDurability);
-                      buf.writeBoolean(s.showAreaBorder);
-                      buf.writeBoolean(s.hasArea);
-                      buf.writeString(safe(s.areaText));
-                      buf.writeBoolean(s.hasDeposit);
-                      buf.writeString(safe(s.depositText));
-                      buf.writeInt(s.whitelistCount);
-                      buf.writeInt(s.blacklistCount);
-                      buf.writeString(safe(s.buildShape));
-                      buf.writeInt(s.buildParam1);
-                      buf.writeInt(s.buildParam2);
-                      buf.writeString(safe(s.statusMessage));
-                      buf.writeInt(s.chunkloadRadius);
-                  }
-
-                  public static HelperPanelSnapshot read(RegistryByteBuf buf) {
-                      return new HelperPanelSnapshot(
-                              readUuid(buf),
-                              buf.readString(),
-                              buf.readString(),
-                              buf.readBoolean(),
-                              buf.readBoolean(),
-                              buf.readString(),
-                              buf.readFloat(),
-                              buf.readFloat(),
-                              buf.readInt(),
                               buf.readInt(),
                               buf.readInt(),
                               buf.readInt(),
                               buf.readString(),
                               buf.readString(),
-                              buf.readInt(),
-                              buf.readInt(),
-                              buf.readInt(),
-                              buf.readInt(),
-                              buf.readInt(),
-                              buf.readBoolean(),
-                              buf.readBoolean(),
-                              buf.readBoolean(),
-                              buf.readBoolean(),
-                              buf.readBoolean(),
-                              buf.readBoolean(),
+                              buf.readString(),
                               buf.readString(),
                               buf.readBoolean(),
-                              buf.readString(),
                               buf.readInt(),
                               buf.readInt(),
-                              buf.readString(),
-                              buf.readInt(),
-                              buf.readInt(),
-                              buf.readString(),
                               buf.readInt()
                       );
                   }
@@ -1658,7 +1129,8 @@ jobs:
               MINE("Копка ресурсов"),
               BUILD("Строительство"),
               RAID_FARM("Ферма рейдов"),
-              FISHING("Рыбалка");
+              FISHING("Рыбалка"),
+              CRAFT("Крафт из сундуков");
 
               private final String displayName;
 
@@ -1896,6 +1368,699 @@ jobs:
           }
           EOF
 
+      - name: Block 11b - HelperCraftManager (1/2)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' > src/main/java/com/helperbot/entity/HelperCraftManager.java
+          package com.helperbot.entity;
+
+          import net.minecraft.block.entity.BlockEntity;
+          import net.minecraft.inventory.Inventory;
+          import net.minecraft.item.Item;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.item.Items;
+          import net.minecraft.recipe.CraftingRecipe;
+          import net.minecraft.recipe.Ingredient;
+          import net.minecraft.recipe.RecipeEntry;
+          import net.minecraft.recipe.RecipeType;
+          import net.minecraft.recipe.ShapedRecipe;
+          import net.minecraft.recipe.input.CraftingRecipeInput;
+          import net.minecraft.registry.Registries;
+          import net.minecraft.registry.tag.ItemTags;
+          import net.minecraft.server.world.ServerWorld;
+          import net.minecraft.util.collection.DefaultedList;
+          import net.minecraft.util.math.BlockPos;
+          import net.minecraft.util.math.Direction;
+          import org.jetbrains.annotations.Nullable;
+
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Comparator;
+          import java.util.HashMap;
+          import java.util.LinkedHashMap;
+          import java.util.LinkedHashSet;
+          import java.util.List;
+          import java.util.Map;
+          import java.util.Optional;
+          import java.util.Set;
+
+          public final class HelperCraftManager {
+              private static final Set<Item> SAFE_4X1_ITEMS = Set.of(
+                      Items.CLAY_BALL,
+                      Items.SNOWBALL,
+                      Items.QUARTZ,
+                      Items.GLOWSTONE_DUST,
+                      Items.BRICK,
+                      Items.NETHER_BRICK,
+                      Items.HONEYCOMB,
+                      Items.AMETHYST_SHARD,
+                      Items.SAND,
+                      Items.RED_SAND,
+                      Items.PRISMARINE_SHARD,
+                      Items.STRING
+              );
+
+              private static final List<Item[]> CLASSIC_SHAPELESS_PAIRS = List.of(
+                      new Item[]{Items.PAPER, Items.GUNPOWDER},
+                      new Item[]{Items.IRON_INGOT, Items.FLINT},
+                      new Item[]{Items.BLAZE_POWDER, Items.SLIME_BALL},
+                      new Item[]{Items.ENDER_PEARL, Items.BLAZE_POWDER}
+              );
+
+              private HelperCraftManager() {
+              }
+
+              public record ContainerRef(BlockPos pos, Inventory inventory) {
+              }
+
+              public record CraftPlan(
+                      CraftingRecipe recipe,
+                      CraftingRecipeInput input,
+                      Map<Item, Integer> requiredCounts,
+                      ItemStack result,
+                      int priority,
+                      boolean safeAuto
+              ) {
+              }
+
+              public record ScanReport(
+                      List<ContainerRef> containers,
+                      Map<Item, Integer> itemCounts,
+                      List<Item> inputCandidates,
+                      List<Item> targetCandidates,
+                      List<CraftPlan> allPlans
+              ) {
+                  public static final ScanReport EMPTY = new ScanReport(List.of(), Map.of(), List.of(), List.of(), List.of());
+              }
+
+              public enum CraftOutcome {
+                  CRAFTED,
+                  NO_CONTAINERS,
+                  NO_RECIPE,
+                  STORAGE_FULL,
+                  FAILED
+              }
+
+              public record CraftExecutionResult(CraftOutcome outcome, ItemStack craftedStack, String message) {
+              }
+
+              public static List<ContainerRef> findNearbyContainers(ServerWorld world, BlockPos center, int radius) {
+                  int r = Math.max(1, Math.min(12, radius));
+                  int vy = Math.min(4, r);
+                  List<ContainerRef> list = new ArrayList<>();
+                  for (int dx = -r; dx <= r; dx++) {
+                      for (int dy = -vy; dy <= vy; dy++) {
+                          for (int dz = -r; dz <= r; dz++) {
+                              BlockPos pos = center.add(dx, dy, dz);
+                              if (!world.isInBuildLimit(pos)) {
+                                  continue;
+                              }
+                              BlockEntity be = world.getBlockEntity(pos);
+                              if (be instanceof Inventory inv && inv.size() > 0) {
+                                  list.add(new ContainerRef(pos.toImmutable(), inv));
+                              }
+                          }
+                      }
+                  }
+                  return list;
+              }
+
+              public static List<Inventory> findOutputContainers(ServerWorld world, BlockPos depositCenter) {
+                  List<Inventory> chests = new ArrayList<>();
+                  BlockEntity mainBe = world.getBlockEntity(depositCenter);
+                  if (mainBe instanceof Inventory inv && inv.size() > 0) {
+                      chests.add(inv);
+                  }
+                  for (Direction dir : Direction.Type.HORIZONTAL) {
+                      BlockEntity adj = world.getBlockEntity(depositCenter.offset(dir));
+                      if (adj instanceof Inventory inv && inv.size() > 0 && !chests.contains(inv)) {
+                          chests.add(inv);
+                      }
+                  }
+                  return chests;
+              }
+
+              public static ScanReport scan(
+                      ServerWorld world,
+                      BlockPos center,
+                      int radius,
+                      @Nullable Item inputFilter,
+                      @Nullable Item targetFilter,
+                      @Nullable BlockPos depositPos,
+                      boolean outputToDeposit
+              ) {
+                  List<ContainerRef> allContainers = findNearbyContainers(world, center, radius);
+                  if (allContainers.isEmpty()) {
+                      return ScanReport.EMPTY;
+                  }
+
+                  Set<BlockPos> outputChestPositions = new LinkedHashSet<>();
+                  if (outputToDeposit && depositPos != null) {
+                      outputChestPositions.add(depositPos);
+                      for (Direction dir : Direction.Type.HORIZONTAL) {
+                          outputChestPositions.add(depositPos.offset(dir));
+                      }
+                  }
+
+                  List<ContainerRef> nonOutputContainers = new ArrayList<>();
+                  for (ContainerRef ref : allContainers) {
+                      if (!outputChestPositions.contains(ref.pos())) {
+                          nonOutputContainers.add(ref);
+                      }
+                  }
+
+                  Map<Item, Integer> fullCounts = countItems(allContainers);
+                  List<Item> inputCandidates = sortedItemsByCount(fullCounts);
+
+                  List<ContainerRef> sourceToUse = nonOutputContainers.isEmpty() ? allContainers : nonOutputContainers;
+                  Map<Item, Integer> sourceCounts = countItems(sourceToUse);
+
+                  List<CraftPlan> plans = discoverPlans(world, sourceCounts, inputFilter, targetFilter);
+                  if (plans.isEmpty() && !nonOutputContainers.isEmpty() && nonOutputContainers.size() != allContainers.size()) {
+                      plans = discoverPlans(world, fullCounts, inputFilter, targetFilter);
+                      sourceToUse = allContainers;
+                      sourceCounts = fullCounts;
+                  }
+
+                  Set<Item> uniqueTargets = new LinkedHashSet<>();
+                  for (CraftPlan p : plans) {
+                      if (!p.result().isEmpty()) {
+                          uniqueTargets.add(p.result().getItem());
+                      }
+                  }
+                  List<Item> targetCandidates = new ArrayList<>(uniqueTargets);
+                  targetCandidates.sort(Comparator.comparing(item -> item.getName().getString().toLowerCase()));
+
+                  return new ScanReport(sourceToUse, sourceCounts, inputCandidates, targetCandidates, plans);
+              }
+          EOF
+
+      - name: Block 11c - HelperCraftManager (2/2)
+        shell: bash
+        run: |
+          set -e
+          cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperCraftManager.java
+
+              private static Map<Item, Integer> countItems(List<ContainerRef> containers) {
+                  Map<Item, Integer> counts = new LinkedHashMap<>();
+                  for (ContainerRef ref : containers) {
+                      Inventory inv = ref.inventory();
+                      int size = inv.size();
+                      for (int i = 0; i < size; i++) {
+                          ItemStack st = inv.getStack(i);
+                          if (!st.isEmpty() && st.getItem() != Items.AIR && isPlainStack(st)) {
+                              counts.merge(st.getItem(), st.getCount(), Integer::sum);
+                          }
+                      }
+                  }
+                  return counts;
+              }
+
+              private static boolean isPlainStack(ItemStack stack) {
+                  return !stack.isEmpty() && !stack.isDamaged() && !stack.hasEnchantments();
+              }
+
+              private static List<Item> sortedItemsByCount(Map<Item, Integer> counts) {
+                  List<Item> items = new ArrayList<>(counts.keySet());
+                  items.sort(Comparator.comparingInt((Item it) -> -counts.getOrDefault(it, 0))
+                          .thenComparing(it -> it.getName().getString().toLowerCase()));
+                  return items;
+              }
+
+              private static List<CraftPlan> discoverPlans(
+                      ServerWorld world,
+                      Map<Item, Integer> counts,
+                      @Nullable Item inputFilter,
+                      @Nullable Item targetFilter
+              ) {
+                  if (counts.isEmpty()) {
+                      return List.of();
+                  }
+
+                  List<CraftPlan> plans = new ArrayList<>();
+                  Set<String> seenKeys = new LinkedHashSet<>();
+
+                  for (Map.Entry<Item, Integer> entry : counts.entrySet()) {
+                      Item item = entry.getKey();
+                      int amount = entry.getValue();
+                      if (inputFilter != null && item != inputFilter) {
+                          continue;
+                      }
+                      if (amount >= 9) {
+                          tryUniformPattern(world, plans, seenKeys, item, 3, 3, fullGrid(item, 9), 9, 100, targetFilter);
+                      }
+                      if (amount >= 8) {
+                          tryUniformPattern(world, plans, seenKeys, item, 3, 3, hollowGrid(item), 8, 55, targetFilter);
+                      }
+                      if (amount >= 6) {
+                          tryUniformPattern(world, plans, seenKeys, item, 3, 2, fullGrid(item, 6), 6, 40, targetFilter);
+                      }
+                      if (amount >= 4) {
+                          tryUniformPattern(world, plans, seenKeys, item, 2, 2, fullGrid(item, 4), 4, 80, targetFilter);
+                      }
+                      if (amount >= 3) {
+                          tryUniformPattern(world, plans, seenKeys, item, 3, 1, fullGrid(item, 3), 3, 50, targetFilter);
+                      }
+                      if (amount >= 2) {
+                          tryUniformPattern(world, plans, seenKeys, item, 1, 2, fullGrid(item, 2), 2, 30, targetFilter);
+                      }
+                      if (amount >= 1) {
+                          tryUniformPattern(world, plans, seenKeys, item, 1, 1, fullGrid(item, 1), 1, 20, targetFilter);
+                      }
+                  }
+
+                  tryClassicShapeless(world, plans, seenKeys, counts, inputFilter, targetFilter);
+                  discoverShapedRecipes(world, plans, seenKeys, counts, inputFilter, targetFilter);
+
+                  plans.sort(Comparator.comparingInt((CraftPlan p) -> -p.priority())
+                          .thenComparing(p -> p.result().getItem().getName().getString().toLowerCase()));
+                  return plans;
+              }
+
+              private static List<ItemStack> fullGrid(Item item, int count) {
+                  List<ItemStack> list = new ArrayList<>(count);
+                  for (int i = 0; i < count; i++) {
+                      list.add(new ItemStack(item, 1));
+                  }
+                  return list;
+              }
+
+              private static List<ItemStack> hollowGrid(Item item) {
+                  List<ItemStack> list = new ArrayList<>(9);
+                  for (int i = 0; i < 9; i++) {
+                      list.add(i == 4 ? ItemStack.EMPTY : new ItemStack(item, 1));
+                  }
+                  return list;
+              }
+
+              private static void tryUniformPattern(
+                      ServerWorld world,
+                      List<CraftPlan> plans,
+                      Set<String> seenKeys,
+                      Item item,
+                      int width,
+                      int height,
+                      List<ItemStack> grid,
+                      int usedCount,
+                      int basePriority,
+                      @Nullable Item targetFilter
+              ) {
+                  try {
+                      CraftingRecipeInput input = CraftingRecipeInput.create(width, height, grid);
+                      Optional<RecipeEntry<CraftingRecipe>> match = world.getRecipeManager()
+                              .getFirstMatch(RecipeType.CRAFTING, input, world);
+                      if (match.isEmpty()) {
+                          return;
+                      }
+                      CraftingRecipe recipe = match.get().value();
+                      ItemStack result = recipe.craft(input, world.getRegistryManager());
+                      if (result.isEmpty()) {
+                          return;
+                      }
+                      Item outItem = result.getItem();
+                      if (outItem == item) {
+                          return;
+                      }
+                      if (targetFilter != null && outItem != targetFilter) {
+                          return;
+                      }
+                      String key = Registries.ITEM.getId(outItem) + "<-" + Registries.ITEM.getId(item) + "x" + usedCount;
+                      if (!seenKeys.add(key)) {
+                          return;
+                      }
+                      boolean safeAuto = isSafeUniformAuto(item, outItem, usedCount, result.getCount());
+                      int priority = basePriority + (safeAuto ? 500 : 0);
+                      plans.add(new CraftPlan(recipe, input, Map.of(item, usedCount), result.copy(), priority, safeAuto));
+                  } catch (Exception ignored) {
+                  }
+              }
+
+              private static boolean isSafeUniformAuto(Item input, Item output, int usedCount, int outCount) {
+                  if (output == Items.CRAFTING_TABLE || output == Items.CHEST || output == Items.FURNACE) {
+                      return false;
+                  }
+                  if (usedCount == 9 && outCount == 1) {
+                      return true;
+                  }
+                  if (usedCount == 4 && outCount == 1 && SAFE_4X1_ITEMS.contains(input)) {
+                      return true;
+                  }
+                  if (usedCount == 3 && outCount == 1 && input == Items.WHEAT && output == Items.BREAD) {
+                      return true;
+                  }
+                  if (usedCount == 3 && outCount == 3 && input == Items.SUGAR_CANE && output == Items.PAPER) {
+                      return true;
+                  }
+                  if (usedCount == 1 && input == Items.BONE && output == Items.BONE_MEAL) {
+                      return true;
+                  }
+                  if (usedCount == 1 && input == Items.BLAZE_ROD && output == Items.BLAZE_POWDER) {
+                      return true;
+                  }
+                  if (usedCount == 1 && outCount == 4
+                          && new ItemStack(input).isIn(ItemTags.LOGS)
+                          && new ItemStack(output).isIn(ItemTags.PLANKS)) {
+                      return true;
+                  }
+                  return false;
+              }
+
+              private static void tryClassicShapeless(
+                      ServerWorld world,
+                      List<CraftPlan> plans,
+                      Set<String> seenKeys,
+                      Map<Item, Integer> counts,
+                      @Nullable Item inputFilter,
+                      @Nullable Item targetFilter
+              ) {
+                  trySpecificShapeless(world, plans, seenKeys, counts, inputFilter, targetFilter,
+                          List.of(Items.PAPER, Items.PAPER, Items.PAPER, Items.LEATHER), 60);
+                  trySpecificShapeless(world, plans, seenKeys, counts, inputFilter, targetFilter,
+                          List.of(Items.SPIDER_EYE, Items.SUGAR, Items.BROWN_MUSHROOM), 60);
+                  trySpecificShapeless(world, plans, seenKeys, counts, inputFilter, targetFilter,
+                          List.of(Items.PUMPKIN, Items.SUGAR, Items.EGG), 60);
+
+                  for (Item[] pair : CLASSIC_SHAPELESS_PAIRS) {
+                      trySpecificShapeless(world, plans, seenKeys, counts, inputFilter, targetFilter,
+                              List.of(pair[0], pair[1]), 60);
+                  }
+              }
+
+              private static void trySpecificShapeless(
+                      ServerWorld world,
+                      List<CraftPlan> plans,
+                      Set<String> seenKeys,
+                      Map<Item, Integer> counts,
+                      @Nullable Item inputFilter,
+                      @Nullable Item targetFilter,
+                      List<Item> ingredients,
+                      int priority
+              ) {
+                  Map<Item, Integer> req = new HashMap<>();
+                  for (Item it : ingredients) {
+                      req.merge(it, 1, Integer::sum);
+                  }
+                  if (inputFilter != null && !req.containsKey(inputFilter)) {
+                      return;
+                  }
+                  for (Map.Entry<Item, Integer> e : req.entrySet()) {
+                      if (counts.getOrDefault(e.getKey(), 0) < e.getValue()) {
+                          return;
+                      }
+                  }
+                  try {
+                      int w = ingredients.size() <= 4 ? 2 : 3;
+                      int h = (ingredients.size() + w - 1) / w;
+                      List<ItemStack> grid = new ArrayList<>(w * h);
+                      for (int i = 0; i < w * h; i++) {
+                          grid.add(i < ingredients.size() ? new ItemStack(ingredients.get(i), 1) : ItemStack.EMPTY);
+                      }
+                      CraftingRecipeInput input = CraftingRecipeInput.create(w, h, grid);
+                      Optional<RecipeEntry<CraftingRecipe>> match = world.getRecipeManager()
+                              .getFirstMatch(RecipeType.CRAFTING, input, world);
+                      if (match.isEmpty()) {
+                          return;
+                      }
+                      CraftingRecipe recipe = match.get().value();
+                      ItemStack result = recipe.craft(input, world.getRegistryManager());
+                      if (result.isEmpty()) {
+                          return;
+                      }
+                      Item outItem = result.getItem();
+                      if (targetFilter != null && outItem != targetFilter) {
+                          return;
+                      }
+                      String key = Registries.ITEM.getId(outItem) + "<-shapeless:" + req.size() + ":" + ingredients.size();
+                      if (!seenKeys.add(key)) {
+                          return;
+                      }
+                      plans.add(new CraftPlan(recipe, input, req, result.copy(), priority, false));
+                  } catch (Exception ignored) {
+                  }
+              }
+
+              private static void discoverShapedRecipes(
+                      ServerWorld world,
+                      List<CraftPlan> plans,
+                      Set<String> seenKeys,
+                      Map<Item, Integer> counts,
+                      @Nullable Item inputFilter,
+                      @Nullable Item targetFilter
+              ) {
+                  List<Item> availableItems = new ArrayList<>(counts.keySet());
+                  for (RecipeEntry<CraftingRecipe> entry : world.getRecipeManager().getAllOfType(RecipeType.CRAFTING)) {
+                      if (!(entry.value() instanceof ShapedRecipe shaped)) {
+                          continue;
+                      }
+                      try {
+                          int w = shaped.getWidth();
+                          int h = shaped.getHeight();
+                          List<Optional<Ingredient>> raw = shaped.getIngredients();
+                          if (w <= 0 || h <= 0 || raw.size() < w * h) {
+                              continue;
+                          }
+
+                          Map<Item, Integer> used = new HashMap<>();
+                          List<ItemStack> grid = new ArrayList<>(w * h);
+                          boolean possible = true;
+                          boolean usedInputFilter = (inputFilter == null);
+
+                          for (int i = 0; i < w * h; i++) {
+                              Optional<Ingredient> opt = raw.get(i);
+                              if (opt.isEmpty() || opt.get().isEmpty()) {
+                                  grid.add(ItemStack.EMPTY);
+                                  continue;
+                              }
+                              Ingredient ing = opt.get();
+                              Item chosen = null;
+                              if (inputFilter != null && counts.getOrDefault(inputFilter, 0) > used.getOrDefault(inputFilter, 0)
+                                      && ing.test(new ItemStack(inputFilter, 1))) {
+                                  chosen = inputFilter;
+                                  usedInputFilter = true;
+                              } else {
+                                  for (Item cand : availableItems) {
+                                      int have = counts.getOrDefault(cand, 0);
+                                      int already = used.getOrDefault(cand, 0);
+                                      if (have > already && ing.test(new ItemStack(cand, 1))) {
+                                          chosen = cand;
+                                          break;
+                                      }
+                                  }
+                              }
+                              if (chosen == null) {
+                                  possible = false;
+                                  break;
+                              }
+                              used.merge(chosen, 1, Integer::sum);
+                              grid.add(new ItemStack(chosen, 1));
+                          }
+
+                          if (!possible || used.isEmpty() || !usedInputFilter) {
+                              continue;
+                          }
+
+                          CraftingRecipeInput input = CraftingRecipeInput.create(w, h, grid);
+                          if (!shaped.matches(input, world)) {
+                              continue;
+                          }
+                          ItemStack result = shaped.craft(input, world.getRegistryManager());
+                          if (result.isEmpty()) {
+                              continue;
+                          }
+                          Item outItem = result.getItem();
+                          if (targetFilter != null && outItem != targetFilter) {
+                              continue;
+                          }
+                          String key = Registries.ITEM.getId(outItem) + "<-shaped:" + w + "x" + h + ":" + used.keySet();
+                          if (!seenKeys.add(key)) {
+                              continue;
+                          }
+                          boolean safeAuto = (used.size() == 1 && used.values().iterator().next() == 9 && result.getCount() == 1);
+                          int priority = safeAuto ? 590 : 35;
+                          plans.add(new CraftPlan(shaped, input, used, result.copy(), priority, safeAuto));
+                      } catch (Exception ignored) {
+                      }
+                  }
+              }
+
+              public static CraftExecutionResult executeOneCraft(
+                      ServerWorld world,
+                      HelperEntity helper,
+                      ScanReport report,
+                      @Nullable Item inputFilter,
+                      @Nullable Item targetFilter,
+                      @Nullable BlockPos depositPos,
+                      boolean outputToDeposit
+              ) {
+                  if (report.containers().isEmpty()) {
+                      return new CraftExecutionResult(CraftOutcome.NO_CONTAINERS, ItemStack.EMPTY, "Рядом нет сундуков/бочек для крафта!");
+                  }
+
+                  CraftPlan chosen = selectBestPlan(report.allPlans(), inputFilter, targetFilter);
+                  if (chosen == null) {
+                      if (targetFilter != null) {
+                          return new CraftExecutionResult(CraftOutcome.NO_RECIPE, ItemStack.EMPTY,
+                                  "Не хватает ресурсов для крафта: " + targetFilter.getName().getString());
+                      }
+                      if (inputFilter != null) {
+                          return new CraftExecutionResult(CraftOutcome.NO_RECIPE, ItemStack.EMPTY,
+                                  "Нет рецепта из: " + inputFilter.getName().getString());
+                      }
+                      return new CraftExecutionResult(CraftOutcome.NO_RECIPE, ItemStack.EMPTY,
+                              "В сундуках нет предметов для авто-крафта");
+                  }
+
+                  List<Inventory> outputChests = (outputToDeposit && depositPos != null)
+                          ? findOutputContainers(world, depositPos)
+                          : Collections.emptyList();
+
+                  if (!canStoreResult(helper, outputChests, chosen.result())) {
+                      return new CraftExecutionResult(CraftOutcome.STORAGE_FULL, ItemStack.EMPTY,
+                              "Хранилище и инвентарь заполнены!");
+                  }
+
+                  if (!hasAllIngredients(report.containers(), chosen.requiredCounts())) {
+                      return new CraftExecutionResult(CraftOutcome.NO_RECIPE, ItemStack.EMPTY,
+                              "Не хватает ингредиентов в сундуках");
+                  }
+
+                  if (!consumeIngredients(report.containers(), chosen.requiredCounts())) {
+                      return new CraftExecutionResult(CraftOutcome.FAILED, ItemStack.EMPTY,
+                              "Ошибка извлечения ингредиентов");
+                  }
+
+                  ItemStack resultCopy = chosen.result().copy();
+                  storeItem(helper, outputChests, chosen.result().copy());
+
+                  DefaultedList<ItemStack> remainders = chosen.recipe().getRecipeRemainders(chosen.input());
+                  for (ItemStack rem : remainders) {
+                      if (!rem.isEmpty()) {
+                          storeItem(helper, outputChests, rem.copy());
+                      }
+                  }
+
+                  String outLabel = resultCopy.getCount() + "× " + resultCopy.getName().getString();
+                  String where = !outputChests.isEmpty() ? "на склад" : "в инвентарь";
+                  return new CraftExecutionResult(CraftOutcome.CRAFTED, resultCopy,
+                          "Скрафчено: " + outLabel + " (" + where + ")");
+              }
+
+              @Nullable
+              private static CraftPlan selectBestPlan(List<CraftPlan> plans, @Nullable Item inputFilter, @Nullable Item targetFilter) {
+                  if (plans.isEmpty()) {
+                      return null;
+                  }
+                  if (targetFilter != null) {
+                      return plans.get(0);
+                  }
+                  for (CraftPlan p : plans) {
+                      if (p.safeAuto()) {
+                          return p;
+                      }
+                  }
+                  if (inputFilter != null) {
+                      return plans.get(0);
+                  }
+                  return null;
+              }
+
+              private static boolean hasAllIngredients(List<ContainerRef> containers, Map<Item, Integer> required) {
+                  for (Map.Entry<Item, Integer> e : required.entrySet()) {
+                      int need = e.getValue();
+                      int found = 0;
+                      for (ContainerRef ref : containers) {
+                          Inventory inv = ref.inventory();
+                          for (int i = 0; i < inv.size(); i++) {
+                              ItemStack st = inv.getStack(i);
+                              if (!st.isEmpty() && st.isOf(e.getKey()) && isPlainStack(st)) {
+                                  found += st.getCount();
+                                  if (found >= need) {
+                                      break;
+                                  }
+                              }
+                          }
+                          if (found >= need) {
+                              break;
+                          }
+                      }
+                      if (found < need) {
+                          return false;
+                      }
+                  }
+                  return true;
+              }
+
+              private static boolean consumeIngredients(List<ContainerRef> containers, Map<Item, Integer> required) {
+                  for (Map.Entry<Item, Integer> e : required.entrySet()) {
+                      int remaining = e.getValue();
+                      Item item = e.getKey();
+                      for (ContainerRef ref : containers) {
+                          Inventory inv = ref.inventory();
+                          for (int i = 0; i < inv.size() && remaining > 0; i++) {
+                              ItemStack st = inv.getStack(i);
+                              if (!st.isEmpty() && st.isOf(item) && isPlainStack(st)) {
+                                  int take = Math.min(remaining, st.getCount());
+                                  st.decrement(take);
+                                  if (st.isEmpty()) {
+                                      inv.setStack(i, ItemStack.EMPTY);
+                                  }
+                                  inv.markDirty();
+                                  remaining -= take;
+                              }
+                          }
+                          if (remaining <= 0) {
+                              break;
+                          }
+                      }
+                      if (remaining > 0) {
+                          return false;
+                      }
+                  }
+                  return true;
+              }
+
+              private static boolean canStoreResult(HelperEntity helper, List<Inventory> outputChests, ItemStack stack) {
+                  int remaining = stack.getCount();
+                  for (Inventory chest : outputChests) {
+                      remaining = remainingAfterInsertDryRun(chest, stack, remaining);
+                      if (remaining <= 0) {
+                          return true;
+                      }
+                  }
+                  return remainingAfterInsertDryRun(helper.getStorage(), stack, remaining) <= 0;
+              }
+
+              private static int remainingAfterInsertDryRun(Inventory inv, ItemStack stack, int remaining) {
+                  int left = remaining;
+                  for (int i = 0; i < inv.size() && left > 0; i++) {
+                      ItemStack dst = inv.getStack(i);
+                      if (dst.isEmpty()) {
+                          left -= Math.min(left, Math.min(stack.getMaxCount(), inv.getMaxCountPerStack()));
+                      } else if (ItemStack.areItemsAndComponentsEqual(dst, stack) && dst.getCount() < dst.getMaxCount()) {
+                          left -= Math.min(left, dst.getMaxCount() - dst.getCount());
+                      }
+                  }
+                  return left;
+              }
+
+              private static void storeItem(HelperEntity helper, List<Inventory> outputChests, ItemStack stack) {
+                  for (Inventory chest : outputChests) {
+                      if (stack.isEmpty()) {
+                          return;
+                      }
+                      helper.insertIntoInventory(chest, stack);
+                  }
+                  if (!stack.isEmpty()) {
+                      ItemStack leftover = helper.getStorage().addStack(stack);
+                      if (!leftover.isEmpty()) {
+                          helper.dropStack((ServerWorld) helper.getEntityWorld(), leftover);
+                      }
+                  }
+              }
+          }
+          EOF
+
       - name: Block 12 - HelperScreenHandler (1/3)
         shell: bash
         run: |
@@ -1922,12 +2087,13 @@ jobs:
           public class HelperScreenHandler extends ScreenHandler {
               public static final int PAGE_SIZE = 50;
               public static final int TOTAL_PAGES = 2;
-              public static final int TOTAL_TABS = 4;
+              public static final int TOTAL_TABS = 5;
 
               public static final int TAB_INVENTORY = 0;
               public static final int TAB_TASKS = 1;
               public static final int TAB_MINING = 2;
-              public static final int TAB_SETTINGS = 3;
+              public static final int TAB_CRAFT = 3;
+              public static final int TAB_SETTINGS = 4;
 
               private final Inventory storage;
               private final Inventory equipment;
@@ -2363,7 +2529,20 @@ jobs:
               private int shieldRaisedTicks = 0;
               private int potionCooldown = 0;
               private int knockoutParticleTicker = 0;
+
               private int raidBottleCooldown = 0;
+              private int raidPauseSeconds = 15;
+              private boolean wasRaidRunning = false;
+
+              private int craftRadius = 6;
+              @Nullable
+              private Item craftInputItem = null;
+              @Nullable
+              private Item craftTargetItem = null;
+              private boolean craftToDeposit = true;
+              private int craftCooldown = 0;
+              private int craftTotalCrafted = 0;
+              private HelperCraftManager.ScanReport lastCraftScan = HelperCraftManager.ScanReport.EMPTY;
 
               private boolean fishingCast = false;
               private int fishingWaitTicks = 0;
@@ -2447,6 +2626,19 @@ jobs:
               public int getBuildParam2() { return this.buildParam2; }
               public int getChunkloadRadius() { return this.chunkloadRadius; }
               public void setChunkloadRadius(int radius) { this.chunkloadRadius = Math.max(1, Math.min(5, radius)); }
+
+              public int getRaidPauseSeconds() { return this.raidPauseSeconds; }
+              public void setRaidPauseSeconds(int seconds) { this.raidPauseSeconds = Math.max(5, Math.min(60, seconds)); }
+
+              public int getCraftRadius() { return this.craftRadius; }
+              public void setCraftRadius(int radius) { this.craftRadius = Math.max(1, Math.min(12, radius)); }
+              @Nullable public Item getCraftInputItem() { return this.craftInputItem; }
+              public void setCraftInputItem(@Nullable Item item) { this.craftInputItem = (item == Items.AIR) ? null : item; }
+              @Nullable public Item getCraftTargetItem() { return this.craftTargetItem; }
+              public void setCraftTargetItem(@Nullable Item item) { this.craftTargetItem = (item == Items.AIR) ? null : item; }
+              public boolean isCraftToDeposit() { return this.craftToDeposit; }
+              public void setCraftToDeposit(boolean toDeposit) { this.craftToDeposit = toDeposit; }
+              public int getCraftTotalCrafted() { return this.craftTotalCrafted; }
 
               public void setHomePos(BlockPos pos) {
                   this.homePos = pos.toImmutable();
@@ -2666,6 +2858,8 @@ jobs:
                   this.stuckCheckTicker = 0;
                   this.lastMoveCheckPos = null;
                   this.raidBottleCooldown = 0;
+                  this.wasRaidRunning = false;
+                  this.craftCooldown = 0;
                   this.fishingCast = false;
                   this.fishingWaitTicks = 0;
                   this.fishingWaterPos = null;
@@ -2764,6 +2958,7 @@ jobs:
                   if (this.obstacleCooldown > 0) this.obstacleCooldown--;
                   if (this.scaffoldCooldown > 0) this.scaffoldCooldown--;
                   if (this.raidBottleCooldown > 0) this.raidBottleCooldown--;
+                  if (this.craftCooldown > 0) this.craftCooldown--;
                   if (this.xpSoundCooldown > 0) this.xpSoundCooldown--;
                   if (this.shieldRaisedTicks > 0) {
                       this.shieldRaisedTicks--;
@@ -2834,7 +3029,7 @@ jobs:
                       return;
                   }
 
-                  if (this.task != HelperTask.FISHING && tickFleeCreeper(world)) {
+                  if (this.task != HelperTask.FISHING && this.task != HelperTask.CRAFT && tickFleeCreeper(world)) {
                       return;
                   }
 
@@ -2893,6 +3088,7 @@ jobs:
                       case BUILD -> tickBuild(world);
                       case RAID_FARM -> tickRaidFarm(world);
                       case FISHING -> tickFishing(world);
+                      case CRAFT -> tickCraft(world);
                   }
               }
 
@@ -3845,7 +4041,7 @@ jobs:
                   this.combatTimeout = 0;
                   restoreSavedTool();
                   if (this.combatReturnPos != null
-                          && (this.task == HelperTask.MINE || this.task == HelperTask.BUILD || this.task == HelperTask.CHUNKLOAD)) {
+                          && (this.task == HelperTask.MINE || this.task == HelperTask.BUILD || this.task == HelperTask.CHUNKLOAD || this.task == HelperTask.CRAFT)) {
                       this.returningFromCombat = true;
                       this.returnTimeout = 0;
                   } else {
@@ -4585,17 +4781,7 @@ jobs:
               }
 
               private int unloadToDepositChest(ServerWorld world, BlockPos center) {
-                  List<Inventory> chests = new ArrayList<>();
-                  BlockEntity mainBe = world.getBlockEntity(center);
-                  if (mainBe instanceof Inventory inv) {
-                      chests.add(inv);
-                  }
-                  for (Direction dir : Direction.Type.HORIZONTAL) {
-                      BlockEntity adj = world.getBlockEntity(center.offset(dir));
-                      if (adj instanceof Inventory inv && !chests.contains(inv)) {
-                          chests.add(inv);
-                      }
-                  }
+                  List<Inventory> chests = HelperCraftManager.findOutputContainers(world, center);
                   if (chests.isEmpty()) {
                       if (this.notifyCooldown <= 0) {
                           notifyNearbyPlayers(world, "По указанным координатам склада нет сундука/бочки!");
@@ -4649,7 +4835,7 @@ jobs:
                   return movedCount;
               }
 
-              private void insertIntoInventory(Inventory inv, ItemStack stack) {
+              void insertIntoInventory(Inventory inv, ItemStack stack) {
                   for (int i = 0; i < inv.size() && !stack.isEmpty(); i++) {
                       ItemStack dst = inv.getStack(i);
                       if (!dst.isEmpty() && ItemStack.areItemsAndComponentsEqual(dst, stack) && dst.getCount() < dst.getMaxCount()) {
@@ -4870,6 +5056,10 @@ jobs:
                   String depositText = this.depositPos != null
                           ? (this.depositPos.getX() + " " + this.depositPos.getY() + " " + this.depositPos.getZ())
                           : "не задан";
+                  String cInId = this.craftInputItem != null ? Registries.ITEM.getId(this.craftInputItem).toString() : "";
+                  String cInName = this.craftInputItem != null ? this.craftInputItem.getName().getString() : "Любой";
+                  String cOutId = this.craftTargetItem != null ? Registries.ITEM.getId(this.craftTargetItem).toString() : "";
+                  String cOutName = this.craftTargetItem != null ? this.craftTargetItem.getName().getString() : "Авто";
                   return new HelperNetworking.HelperPanelSnapshot(
                           this.getUuid(),
                           getHelperLabel(),
@@ -4903,8 +5093,52 @@ jobs:
                           this.buildParam1,
                           this.buildParam2,
                           this.lastGuiStatus,
-                          this.chunkloadRadius
+                          this.chunkloadRadius,
+                          this.raidPauseSeconds,
+                          this.craftRadius,
+                          cInId,
+                          cInName,
+                          cOutId,
+                          cOutName,
+                          this.craftToDeposit,
+                          this.lastCraftScan.containers().size(),
+                          this.lastCraftScan.targetCandidates().size(),
+                          this.craftTotalCrafted
                   );
+              }
+
+              public HelperCraftManager.ScanReport refreshCraftScan(ServerWorld world) {
+                  this.lastCraftScan = HelperCraftManager.scan(
+                          world,
+                          this.getBlockPos(),
+                          this.craftRadius,
+                          this.craftInputItem,
+                          this.craftTargetItem,
+                          this.depositPos,
+                          this.craftToDeposit
+                  );
+                  return this.lastCraftScan;
+              }
+
+              public HelperCraftManager.CraftExecutionResult craftOnceNow(ServerWorld world) {
+                  HelperCraftManager.ScanReport report = refreshCraftScan(world);
+                  HelperCraftManager.CraftExecutionResult res = HelperCraftManager.executeOneCraft(
+                          world,
+                          this,
+                          report,
+                          this.craftInputItem,
+                          this.craftTargetItem,
+                          this.depositPos,
+                          this.craftToDeposit
+                  );
+                  this.lastGuiStatus = res.message();
+                  if (res.outcome() == HelperCraftManager.CraftOutcome.CRAFTED) {
+                      this.craftTotalCrafted += res.craftedStack().getCount();
+                      this.swingHand(Hand.MAIN_HAND);
+                      playVanillaSound(world, "block.crafter.craft", 0.7f, 1.0f);
+                      world.spawnParticles(ParticleTypes.HAPPY_VILLAGER, this.getX(), this.getY() + 1.2, this.getZ(), 4, 0.25, 0.25, 0.25, 0.05);
+                  }
+                  return res;
               }
 
               public void applySettingFromGui(ServerPlayerEntity player, String key, int value) {
@@ -4924,6 +5158,136 @@ jobs:
                           this.setChunkloadRadius(this.chunkloadRadius + value);
                           int side = this.chunkloadRadius * 2 + 1;
                           this.lastGuiStatus = "Прогрузка: " + side + "×" + side + " чанков (r=" + this.chunkloadRadius + ")";
+                      }
+                      case "raid_pause_delta" -> {
+                          this.setRaidPauseSeconds(this.raidPauseSeconds + value);
+                          this.lastGuiStatus = "Пауза между рейдами: " + this.raidPauseSeconds + " сек.";
+                      }
+                      case "craft_toggle" -> {
+                          if (this.task == HelperTask.CRAFT) {
+                              this.assignTask(HelperTask.IDLE, this.getBlockPos());
+                              this.lastGuiStatus = "Автокрафт остановлен";
+                          } else {
+                              this.assignTask(HelperTask.CRAFT, this.getBlockPos());
+                              if (this.getEntityWorld() instanceof ServerWorld sw) {
+                                  HelperCraftManager.ScanReport rep = refreshCraftScan(sw);
+                                  this.lastGuiStatus = "Крафт запущен (сундуков: " + rep.containers().size() + ", рецептов: " + rep.targetCandidates().size() + ")";
+                              } else {
+                                  this.lastGuiStatus = "Автокрафт запущен";
+                              }
+                          }
+                      }
+                      case "craft_scan" -> {
+                          if (this.getEntityWorld() instanceof ServerWorld sw) {
+                              HelperCraftManager.ScanReport rep = refreshCraftScan(sw);
+                              this.lastGuiStatus = "Сундуков: " + rep.containers().size() + " | Предметов: " + rep.inputCandidates().size() + " | Рецептов: " + rep.targetCandidates().size();
+                          }
+                      }
+                      case "craft_once" -> {
+                          if (this.getEntityWorld() instanceof ServerWorld sw) {
+                              craftOnceNow(sw);
+                          }
+                      }
+                      case "craft_radius_delta" -> {
+                          this.setCraftRadius(this.craftRadius + value);
+                          if (this.getEntityWorld() instanceof ServerWorld sw) {
+                              HelperCraftManager.ScanReport rep = refreshCraftScan(sw);
+                              this.lastGuiStatus = "Радиус крафта: " + this.craftRadius + " бл. (сундуков: " + rep.containers().size() + ")";
+                          } else {
+                              this.lastGuiStatus = "Радиус крафта: " + this.craftRadius + " бл.";
+                          }
+                      }
+                      case "craft_toggle_output" -> {
+                          this.craftToDeposit = !this.craftToDeposit;
+                          this.lastGuiStatus = "Куда складывать: " + (this.craftToDeposit ? "На склад (depositPos)" : "В инвентарь (100 слотов)");
+                      }
+                      case "craft_input_any" -> {
+                          this.craftInputItem = null;
+                          if (this.getEntityWorld() instanceof ServerWorld sw) {
+                              refreshCraftScan(sw);
+                          }
+                          this.lastGuiStatus = "Входной предмет: Любой";
+                      }
+                      case "craft_input_hand" -> {
+                          ItemStack hand = player.getMainHandStack();
+                          if (!hand.isEmpty()) {
+                              this.craftInputItem = hand.getItem();
+                              if (this.getEntityWorld() instanceof ServerWorld sw) {
+                                  refreshCraftScan(sw);
+                              }
+                              this.lastGuiStatus = "Вход: " + this.craftInputItem.getName().getString();
+                          } else {
+                              this.lastGuiStatus = "Возьмите предмет в руку!";
+                          }
+                      }
+                      case "craft_input_step" -> {
+                          if (this.getEntityWorld() instanceof ServerWorld sw) {
+                              HelperCraftManager.ScanReport rep = HelperCraftManager.scan(
+                                      sw, this.getBlockPos(), this.craftRadius, null, null, this.depositPos, this.craftToDeposit
+                              );
+                              List<Item> candidates = new ArrayList<>();
+                              candidates.add(null);
+                              candidates.addAll(rep.inputCandidates());
+                              int idx = 0;
+                              for (int i = 0; i < candidates.size(); i++) {
+                                  if (candidates.get(i) == this.craftInputItem) {
+                                      idx = i;
+                                      break;
+                                  }
+                              }
+                              int step = value < 0 ? -1 : 1;
+                              this.craftInputItem = candidates.get((idx + step + candidates.size()) % candidates.size());
+                              refreshCraftScan(sw);
+                              this.lastGuiStatus = "Вход: " + (this.craftInputItem != null ? this.craftInputItem.getName().getString() : "Любой");
+                          }
+                      }
+                      case "craft_target_auto" -> {
+                          this.craftTargetItem = null;
+                          if (this.getEntityWorld() instanceof ServerWorld sw) {
+                              refreshCraftScan(sw);
+                          }
+                          this.lastGuiStatus = "Цель крафта: Авто";
+                      }
+                      case "craft_target_hand" -> {
+                          ItemStack hand = player.getMainHandStack();
+                          if (!hand.isEmpty()) {
+                              this.craftTargetItem = hand.getItem();
+                              if (this.getEntityWorld() instanceof ServerWorld sw) {
+                                  refreshCraftScan(sw);
+                              }
+                              this.lastGuiStatus = "Цель: " + this.craftTargetItem.getName().getString();
+                          } else {
+                              this.lastGuiStatus = "Возьмите нужный предмет в руку!";
+                          }
+                      }
+                      case "craft_target_step" -> {
+                          if (this.getEntityWorld() instanceof ServerWorld sw) {
+                              HelperCraftManager.ScanReport rep = HelperCraftManager.scan(
+                                      sw, this.getBlockPos(), this.craftRadius, this.craftInputItem, null, this.depositPos, this.craftToDeposit
+                              );
+                              List<Item> candidates = new ArrayList<>();
+                              candidates.add(null);
+                              candidates.addAll(rep.targetCandidates());
+                              int idx = 0;
+                              for (int i = 0; i < candidates.size(); i++) {
+                                  if (candidates.get(i) == this.craftTargetItem) {
+                                      idx = i;
+                                      break;
+                                  }
+                              }
+                              int step = value < 0 ? -1 : 1;
+                              this.craftTargetItem = candidates.get((idx + step + candidates.size()) % candidates.size());
+                              refreshCraftScan(sw);
+                              this.lastGuiStatus = "Цель: " + (this.craftTargetItem != null ? this.craftTargetItem.getName().getString() : "Авто");
+                          }
+                      }
+                      case "craft_clear" -> {
+                          this.craftInputItem = null;
+                          this.craftTargetItem = null;
+                          if (this.getEntityWorld() instanceof ServerWorld sw) {
+                              refreshCraftScan(sw);
+                          }
+                          this.lastGuiStatus = "Фильтры крафта сброшены";
                       }
                       case "tp" -> {
                           ServerWorld targetWorld = player.getEntityWorld();
@@ -5443,11 +5807,14 @@ jobs:
               }
           EOF
 
-      - name: Block 24g - HelperEntity (Raid Farm & Fishing)
+      - name: Block 24g - HelperEntity (Raid Farm, Fishing & Craft)
         shell: bash
         run: |
           set -e
           cat << 'EOF' >> src/main/java/com/helperbot/entity/HelperEntity.java
+
+              private record RaidBottleCandidate(Inventory inventory, int slot, int amplifier, boolean regularPotion) {
+              }
 
               private void tickRaidFarm(ServerWorld world) {
                   if (this.depositPos != null && countUsedStorageSlots() >= DEPOSIT_THRESHOLD) {
@@ -5485,54 +5852,79 @@ jobs:
                   }
 
                   Raid activeRaid = world.getRaidAt(this.getBlockPos());
+                  if (activeRaid == null) {
+                      activeRaid = world.getRaidAt(this.homePos);
+                  }
                   boolean raidRunning = activeRaid != null && !activeRaid.isFinished() && !activeRaid.hasStopped();
-                  if (!raidRunning && this.raidBottleCooldown <= 0) {
-                      if (!world.isNearOccupiedPointOfInterest(this.getBlockPos())) {
-                          this.lastGuiStatus = "Рядом нет жителя с кроватью для рейда!";
-                          this.raidBottleCooldown = 100;
-                          if (this.notifyCooldown <= 0) {
-                              notifyNearbyPlayers(world, "Для старта рейда рядом с " + getHelperLabel() + " нужен житель, привязанный к кровати.");
-                              this.notifyCooldown = 200;
-                          }
-                          return;
-                      }
 
-                      int amplifier = consumeRaidOmenBottle(world);
-                      if (amplifier < 0) {
-                          this.lastGuiStatus = "Нужна Ominous Bottle (в инвентаре или сундуке)!";
-                          this.raidBottleCooldown = 100;
-                          if (this.notifyCooldown <= 0) {
-                              notifyNearbyPlayers(world, "У " + getHelperLabel() + " закончились Ominous Bottle для запуска рейда!");
-                              this.notifyCooldown = 200;
-                          }
-                          return;
-                      }
+                  // Если рейд только что завершился — включаем паузу перед следующей бутылкой
+                  if (this.wasRaidRunning && !raidRunning) {
+                      this.raidBottleCooldown = Math.max(this.raidBottleCooldown, this.raidPauseSeconds * 20);
+                      this.lastGuiStatus = "Рейд завершён! Пауза " + this.raidPauseSeconds + " сек.";
+                  }
+                  this.wasRaidRunning = raidRunning;
 
+                  if (raidRunning) {
+                      return;
+                  }
+
+                  // Не пьём новую бутылочку, пока действует пауза или на помощнике уже есть эффект знамения
+                  if (this.raidBottleCooldown > 0) {
+                      return;
+                  }
+                  if (this.hasStatusEffect(StatusEffects.RAID_OMEN) || this.hasStatusEffect(StatusEffects.BAD_OMEN)) {
+                      this.lastGuiStatus = "Эффект знамения уже активен — новую бутылку не пьём";
+                      return;
+                  }
+
+                  if (!world.isNearOccupiedPointOfInterest(this.getBlockPos())) {
+                      this.lastGuiStatus = "Рядом нет жителя с кроватью для рейда!";
+                      this.raidBottleCooldown = 100;
+                      if (this.notifyCooldown <= 0) {
+                          notifyNearbyPlayers(world, "Для старта рейда рядом с " + getHelperLabel() + " нужен житель, привязанный к кровати.");
+                          this.notifyCooldown = 200;
+                      }
+                      return;
+                  }
+
+                  RaidBottleCandidate candidate = findRaidOmenBottle(world);
+                  if (candidate == null) {
+                      this.lastGuiStatus = "Нужна Ominous Bottle (в инвентаре или сундуке)!";
+                      this.raidBottleCooldown = 100;
+                      if (this.notifyCooldown <= 0) {
+                          notifyNearbyPlayers(world, "У " + getHelperLabel() + " закончились Ominous Bottle для запуска рейда!");
+                          this.notifyCooldown = 200;
+                      }
+                      return;
+                  }
+
+                  // Сначала пробуем запустить рейд, и ТОЛЬКО при успехе тратим бутылочку
+                  FakePlayer fakePlayer = FakePlayer.get(world);
+                  fakePlayer.refreshPositionAndAngles(this.getX(), this.getY(), this.getZ(), this.getYaw(), 0.0f);
+                  fakePlayer.setStartRaidPos(this.getBlockPos());
+                  fakePlayer.addStatusEffect(new StatusEffectInstance(StatusEffects.RAID_OMEN, 600, candidate.amplifier()));
+                  Raid started = world.getRaidManager().startRaid(fakePlayer, this.getBlockPos());
+                  fakePlayer.removeStatusEffect(StatusEffects.RAID_OMEN);
+
+                  if (started != null) {
+                      consumeRaidBottleCandidate(candidate);
                       playVanillaSound(world, "entity.generic.drink", 0.9f, 1.0f);
                       world.spawnParticles(ParticleTypes.WITCH, this.getX(), this.getY() + 1.4, this.getZ(), 10, 0.3, 0.3, 0.3, 0.05);
-
-                      FakePlayer fakePlayer = FakePlayer.get(world);
-                      fakePlayer.refreshPositionAndAngles(this.getX(), this.getY(), this.getZ(), this.getYaw(), 0.0f);
-                      fakePlayer.setStartRaidPos(this.getBlockPos());
-                      fakePlayer.addStatusEffect(new StatusEffectInstance(StatusEffects.RAID_OMEN, 600, amplifier));
-                      Raid started = world.getRaidManager().startRaid(fakePlayer, this.getBlockPos());
-                      fakePlayer.removeStatusEffect(StatusEffects.RAID_OMEN);
-
-                      if (started != null) {
-                          this.raidBottleCooldown = 100;
-                          this.lastGuiStatus = "Запущен рейд (уровень " + (amplifier + 1) + ")!";
-                          notifyNearbyPlayers(world, getHelperLabel() + " выпил зловещую бутылочку и запустил рейд (ур. " + (amplifier + 1) + ")!");
-                      } else {
-                          this.raidBottleCooldown = 80;
-                          this.lastGuiStatus = "Не удалось запустить рейд (проверьте деревню).";
-                      }
+                      this.wasRaidRunning = true;
+                      this.raidBottleCooldown = Math.max(200, this.raidPauseSeconds * 20);
+                      this.lastGuiStatus = "Запущен рейд (ур. " + (candidate.amplifier() + 1) + ", пауза " + this.raidPauseSeconds + "с)";
+                      notifyNearbyPlayers(world, getHelperLabel() + " выпил зловещую бутылочку и запустил рейд (ур. " + (candidate.amplifier() + 1) + ")!");
+                  } else {
+                      this.raidBottleCooldown = Math.max(200, this.raidPauseSeconds * 20);
+                      this.lastGuiStatus = "Не удалось запустить рейд (бутылочка сохранена).";
                   }
               }
 
-              private int consumeRaidOmenBottle(ServerWorld world) {
-                  int amp = consumeOminousBottleFromInventory(this.storage);
-                  if (amp >= 0) {
-                      return amp;
+              @Nullable
+              private RaidBottleCandidate findRaidOmenBottle(ServerWorld world) {
+                  RaidBottleCandidate inStorage = findOminousBottleInInventory(this.storage);
+                  if (inStorage != null) {
+                      return inStorage;
                   }
                   for (int i = 0; i < this.storage.size(); i++) {
                       ItemStack stack = this.storage.getStack(i);
@@ -5546,13 +5938,7 @@ jobs:
                       for (StatusEffectInstance eff : contents.getEffects()) {
                           if (eff.getEffectType().equals(StatusEffects.BAD_OMEN)) {
                               int level = Math.max(0, Math.min(4, eff.getAmplifier()));
-                              stack.decrement(1);
-                              if (stack.isEmpty()) {
-                                  this.storage.setStack(i, ItemStack.EMPTY);
-                              }
-                              this.storage.addStack(new ItemStack(Items.GLASS_BOTTLE));
-                              this.storage.markDirty();
-                              return level;
+                              return new RaidBottleCandidate(this.storage, i, level, true);
                           }
                       }
                   }
@@ -5563,32 +5949,67 @@ jobs:
                           for (int dz = -5; dz <= 5; dz++) {
                               BlockEntity be = world.getBlockEntity(origin.add(dx, dy, dz));
                               if (be instanceof Inventory inv) {
-                                  int chestAmp = consumeOminousBottleFromInventory(inv);
-                                  if (chestAmp >= 0) {
-                                      return chestAmp;
+                                  RaidBottleCandidate inChest = findOminousBottleInInventory(inv);
+                                  if (inChest != null) {
+                                      return inChest;
                                   }
                               }
                           }
                       }
                   }
-                  return -1;
+                  return null;
               }
 
-              private int consumeOminousBottleFromInventory(Inventory inv) {
+              @Nullable
+              private RaidBottleCandidate findOminousBottleInInventory(Inventory inv) {
                   for (int i = 0; i < inv.size(); i++) {
                       ItemStack st = inv.getStack(i);
                       if (!st.isEmpty() && st.isOf(Items.OMINOUS_BOTTLE)) {
                           OminousBottleAmplifierComponent comp = st.get(DataComponentTypes.OMINOUS_BOTTLE_AMPLIFIER);
                           int level = comp != null ? Math.max(0, Math.min(4, comp.value())) : 0;
-                          st.decrement(1);
-                          if (st.isEmpty()) {
-                              inv.setStack(i, ItemStack.EMPTY);
-                          }
-                          inv.markDirty();
-                          return level;
+                          return new RaidBottleCandidate(inv, i, level, false);
                       }
                   }
-                  return -1;
+                  return null;
+              }
+
+              private void consumeRaidBottleCandidate(RaidBottleCandidate candidate) {
+                  Inventory inv = candidate.inventory();
+                  int slot = candidate.slot();
+                  if (slot < 0 || slot >= inv.size()) {
+                      return;
+                  }
+                  ItemStack st = inv.getStack(slot);
+                  if (st.isEmpty()) {
+                      return;
+                  }
+                  st.decrement(1);
+                  if (st.isEmpty()) {
+                      inv.setStack(slot, ItemStack.EMPTY);
+                  }
+                  if (candidate.regularPotion()) {
+                      this.storage.addStack(new ItemStack(Items.GLASS_BOTTLE));
+                      this.storage.markDirty();
+                  }
+                  inv.markDirty();
+              }
+
+              private void tickCraft(ServerWorld world) {
+                  if (this.craftCooldown > 0) {
+                      return;
+                  }
+                  HelperCraftManager.CraftExecutionResult res = craftOnceNow(world);
+                  if (res.outcome() == HelperCraftManager.CraftOutcome.CRAFTED) {
+                      this.craftCooldown = 20;
+                  } else {
+                      this.craftCooldown = 80;
+                      if ((res.outcome() == HelperCraftManager.CraftOutcome.STORAGE_FULL
+                              || res.outcome() == HelperCraftManager.CraftOutcome.NO_CONTAINERS)
+                              && this.notifyCooldown <= 0) {
+                          notifyNearbyPlayers(world, "[" + getHelperLabel() + "] " + res.message());
+                          this.notifyCooldown = 200;
+                      }
+                  }
               }
 
               private void tickFishing(ServerWorld world) {
@@ -5937,6 +6358,12 @@ jobs:
                   view.putInt("HomeY", this.homePos.getY());
                   view.putInt("HomeZ", this.homePos.getZ());
                   view.putInt("ChunkloadRadius", this.chunkloadRadius);
+                  view.putInt("RaidPauseSeconds", this.raidPauseSeconds);
+                  view.putInt("CraftRadius", this.craftRadius);
+                  view.putString("CraftInputItem", this.craftInputItem != null ? Registries.ITEM.getId(this.craftInputItem).toString() : "");
+                  view.putString("CraftTargetItem", this.craftTargetItem != null ? Registries.ITEM.getId(this.craftTargetItem).toString() : "");
+                  view.putBoolean("CraftToDeposit", this.craftToDeposit);
+                  view.putInt("CraftTotalCrafted", this.craftTotalCrafted);
                   view.putInt("StoredXp", this.storedXp);
                   view.putInt("MineRadius", this.mineRadius);
                   view.putBoolean("AutoTeleport", this.autoTeleport);
@@ -6009,6 +6436,26 @@ jobs:
                   this.hasHomePos = view.getBoolean("HasHomePos", false);
                   this.homePos = new BlockPos(view.getInt("HomeX", 0), view.getInt("HomeY", 0), view.getInt("HomeZ", 0));
                   this.setChunkloadRadius(view.getInt("ChunkloadRadius", 3));
+                  this.setRaidPauseSeconds(view.getInt("RaidPauseSeconds", 15));
+                  this.setCraftRadius(view.getInt("CraftRadius", 6));
+                  String cInStr = view.getString("CraftInputItem", "");
+                  if (!cInStr.isEmpty()) {
+                      Identifier id = Identifier.tryParse(cInStr.trim());
+                      Item item = id != null ? Registries.ITEM.get(id) : Items.AIR;
+                      this.craftInputItem = (item != Items.AIR) ? item : null;
+                  } else {
+                      this.craftInputItem = null;
+                  }
+                  String cOutStr = view.getString("CraftTargetItem", "");
+                  if (!cOutStr.isEmpty()) {
+                      Identifier id = Identifier.tryParse(cOutStr.trim());
+                      Item item = id != null ? Registries.ITEM.get(id) : Items.AIR;
+                      this.craftTargetItem = (item != Items.AIR) ? item : null;
+                  } else {
+                      this.craftTargetItem = null;
+                  }
+                  this.craftToDeposit = view.getBoolean("CraftToDeposit", true);
+                  this.craftTotalCrafted = Math.max(0, view.getInt("CraftTotalCrafted", 0));
                   this.storedXp = Math.max(0, Math.min(MAX_STORED_XP, view.getInt("StoredXp", 0)));
                   this.mineRadius = view.getInt("MineRadius", 4);
                   this.autoTeleport = view.getBoolean("AutoTeleport", true);
@@ -6118,6 +6565,7 @@ jobs:
           package com.helperbot.command;
 
           import com.helperbot.HelperBotMod;
+          import com.helperbot.entity.HelperCraftManager;
           import com.helperbot.entity.HelperEntity;
           import com.helperbot.entity.HelperTask;
           import com.helperbot.network.HelperNetworking;
@@ -6134,10 +6582,13 @@ jobs:
           import net.minecraft.command.CommandRegistryAccess;
           import net.minecraft.command.argument.BlockPosArgumentType;
           import net.minecraft.command.argument.BlockStateArgumentType;
+          import net.minecraft.command.argument.ItemStackArgumentType;
           import net.minecraft.entity.SpawnReason;
           import net.minecraft.inventory.Inventory;
           import net.minecraft.item.BlockItem;
+          import net.minecraft.item.Item;
           import net.minecraft.item.ItemStack;
+          import net.minecraft.item.Items;
           import net.minecraft.registry.Registries;
           import net.minecraft.server.command.CommandManager;
           import net.minecraft.server.command.ServerCommandSource;
@@ -6380,6 +6831,8 @@ jobs:
                                                   .executes(ctx -> setSimpleTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), HelperTask.RAID_FARM)))
                                           .then(CommandManager.literal("fishing")
                                                   .executes(ctx -> setSimpleTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), HelperTask.FISHING)))
+                                          .then(CommandManager.literal("craft")
+                                                  .executes(ctx -> setSimpleTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), HelperTask.CRAFT)))
                                           .then(CommandManager.literal("mine")
                                                   .executes(ctx -> setMineTask(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), 6))
                                                   .then(CommandManager.argument("radius", IntegerArgumentType.integer(1, 16))
@@ -6427,12 +6880,70 @@ jobs:
                                                           unquote(StringArgumentType.getString(ctx, "name")),
                                                           IntegerArgumentType.getInteger(ctx, "radius")
                                                   )))))
+                          .then(CommandManager.literal("raidpause")
+                                  .then(CommandManager.argument("name", StringArgumentType.string())
+                                          .suggests(HelperCommands::suggestHelperNames)
+                                          .then(CommandManager.argument("seconds", IntegerArgumentType.integer(5, 60))
+                                                  .executes(ctx -> setRaidPause(
+                                                          ctx.getSource(),
+                                                          unquote(StringArgumentType.getString(ctx, "name")),
+                                                          IntegerArgumentType.getInteger(ctx, "seconds")
+                                                  )))))
                           .then(CommandManager.literal("xp")
                                   .then(CommandManager.argument("name", StringArgumentType.string())
                                           .suggests(HelperCommands::suggestHelperNames)
                                           .executes(ctx -> showHelperXp(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name"))))
                                           .then(CommandManager.literal("take")
-                                                  .executes(ctx -> takeHelperXp(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name"))))))));
+                                                  .executes(ctx -> takeHelperXp(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))))
+                          .then(CommandManager.literal("craft")
+                                  .then(CommandManager.argument("name", StringArgumentType.string())
+                                          .suggests(HelperCommands::suggestHelperNames)
+                                          .then(CommandManager.literal("scan")
+                                                  .executes(ctx -> craftScan(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))
+                                          .then(CommandManager.literal("start")
+                                                  .executes(ctx -> craftStart(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))
+                                          .then(CommandManager.literal("stop")
+                                                  .executes(ctx -> craftStop(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))
+                                          .then(CommandManager.literal("once")
+                                                  .executes(ctx -> craftOnce(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))
+                                          .then(CommandManager.literal("info")
+                                                  .executes(ctx -> showCraftInfo(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))
+                                          .then(CommandManager.literal("clear")
+                                                  .executes(ctx -> clearCraftFilters(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))
+                                          .then(CommandManager.literal("radius")
+                                                  .then(CommandManager.argument("radius", IntegerArgumentType.integer(1, 12))
+                                                          .executes(ctx -> setCraftRadius(
+                                                                  ctx.getSource(),
+                                                                  unquote(StringArgumentType.getString(ctx, "name")),
+                                                                  IntegerArgumentType.getInteger(ctx, "radius")
+                                                          ))))
+                                          .then(CommandManager.literal("output")
+                                                  .then(CommandManager.literal("storage")
+                                                          .executes(ctx -> setCraftOutput(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), true)))
+                                                  .then(CommandManager.literal("inv")
+                                                          .executes(ctx -> setCraftOutput(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), false))))
+                                          .then(CommandManager.literal("input")
+                                                  .then(CommandManager.literal("any")
+                                                          .executes(ctx -> setCraftInputItem(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), null)))
+                                                  .then(CommandManager.literal("hand")
+                                                          .executes(ctx -> setCraftInputFromHand(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))
+                                                  .then(CommandManager.argument("item", ItemStackArgumentType.itemStack(registryAccess))
+                                                          .executes(ctx -> setCraftInputItem(
+                                                                  ctx.getSource(),
+                                                                  unquote(StringArgumentType.getString(ctx, "name")),
+                                                                  ItemStackArgumentType.getItemStackArgument(ctx, "item").getItem()
+                                                          ))))
+                                          .then(CommandManager.literal("target")
+                                                  .then(CommandManager.literal("auto")
+                                                          .executes(ctx -> setCraftTargetItem(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")), null)))
+                                                  .then(CommandManager.literal("hand")
+                                                          .executes(ctx -> setCraftTargetFromHand(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))
+                                                  .then(CommandManager.argument("item", ItemStackArgumentType.itemStack(registryAccess))
+                                                          .executes(ctx -> setCraftTargetItem(
+                                                                  ctx.getSource(),
+                                                                  unquote(StringArgumentType.getString(ctx, "name")),
+                                                                  ItemStackArgumentType.getItemStackArgument(ctx, "item").getItem()
+                                                          )))))));
               }
           EOF
 
@@ -7172,6 +7683,184 @@ jobs:
                   int side = helper.getChunkloadRadius() * 2 + 1;
                   source.sendFeedback(() -> Text.literal("§a[" + helper.getHelperLabel() + "] §fРадиус прогрузки: §e" + side + "×" + side + " §7чанков (r=" + helper.getChunkloadRadius() + ")"), false);
                   return 1;
+              }
+
+              private static int setRaidPause(ServerCommandSource source, String name, int seconds) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+
+                  helper.setRaidPauseSeconds(seconds);
+                  source.sendFeedback(() -> Text.literal("§a[" + helper.getHelperLabel() + "] §fПауза между рейдами: §e" + helper.getRaidPauseSeconds() + " сек."), false);
+                  return 1;
+              }
+
+              private static int craftScan(ServerCommandSource source, String name) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  HelperCraftManager.ScanReport rep = helper.refreshCraftScan(source.getWorld());
+                  source.sendFeedback(() -> Text.literal(
+                          "§b[" + helper.getHelperLabel() + "] Скан крафта (r=" + helper.getCraftRadius() + "): §fсундуков=§e"
+                                  + rep.containers().size() + "§f, предметов=§e" + rep.inputCandidates().size()
+                                  + "§f, рецептов=§a" + rep.targetCandidates().size()
+                  ), false);
+                  return 1;
+              }
+
+              private static int craftStart(ServerCommandSource source, String name) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  helper.assignTask(HelperTask.CRAFT, helper.getBlockPos());
+                  HelperCraftManager.ScanReport rep = helper.refreshCraftScan(source.getWorld());
+                  source.sendFeedback(() -> Text.literal(
+                          "§a[" + helper.getHelperLabel() + "] §fАвтокрафт запущен (сундуков: " + rep.containers().size()
+                                  + ", рецептов: " + rep.targetCandidates().size() + ")."
+                  ), false);
+                  return 1;
+              }
+
+              private static int craftStop(ServerCommandSource source, String name) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  if (helper.getTask() == HelperTask.CRAFT) {
+                      helper.assignTask(HelperTask.IDLE, helper.getBlockPos());
+                  }
+                  source.sendFeedback(() -> Text.literal("§e[" + helper.getHelperLabel() + "] §fАвтокрафт остановлен."), false);
+                  return 1;
+              }
+
+              private static int craftOnce(ServerCommandSource source, String name) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  HelperCraftManager.CraftExecutionResult res = helper.craftOnceNow(source.getWorld());
+                  String color = res.outcome() == HelperCraftManager.CraftOutcome.CRAFTED ? "§a" : "§e";
+                  source.sendFeedback(() -> Text.literal(color + "[" + helper.getHelperLabel() + "] " + res.message()), false);
+                  return 1;
+              }
+
+              private static int showCraftInfo(ServerCommandSource source, String name) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  String inName = helper.getCraftInputItem() != null ? helper.getCraftInputItem().getName().getString() : "Любой";
+                  String outName = helper.getCraftTargetItem() != null ? helper.getCraftTargetItem().getName().getString() : "Авто";
+                  String dest = helper.isCraftToDeposit() ? "На склад (depositPos)" : "В инвентарь (100 слотов)";
+                  source.sendFeedback(() -> Text.literal(
+                          "§b[" + helper.getHelperLabel() + "] Крафт: §fрадус=§e" + helper.getCraftRadius()
+                                  + " §7| Вход: §f" + inName + " §7| Цель: §a" + outName
+                                  + "\n§7Выход: §f" + dest + " §7| Скрафчено всего: §e" + helper.getCraftTotalCrafted()
+                  ), false);
+                  return 1;
+              }
+
+              private static int clearCraftFilters(ServerCommandSource source, String name) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  helper.setCraftInputItem(null);
+                  helper.setCraftTargetItem(null);
+                  helper.refreshCraftScan(source.getWorld());
+                  source.sendFeedback(() -> Text.literal("§a[" + helper.getHelperLabel() + "] §fФильтры крафта сброшены (Вход: Любой, Цель: Авто)."), false);
+                  return 1;
+              }
+
+              private static int setCraftRadius(ServerCommandSource source, String name, int radius) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  helper.setCraftRadius(radius);
+                  HelperCraftManager.ScanReport rep = helper.refreshCraftScan(source.getWorld());
+                  source.sendFeedback(() -> Text.literal(
+                          "§a[" + helper.getHelperLabel() + "] §fРадиус анализа сундуков: §e" + helper.getCraftRadius()
+                                  + " бл. §7(найдено сундуков: " + rep.containers().size() + ")"
+                  ), false);
+                  return 1;
+              }
+
+              private static int setCraftOutput(ServerCommandSource source, String name, boolean toDeposit) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  helper.setCraftToDeposit(toDeposit);
+                  String label = toDeposit ? "На склад (depositPos)" : "В инвентарь (100 слотов)";
+                  source.sendFeedback(() -> Text.literal("§a[" + helper.getHelperLabel() + "] §fКуда складывать крафт: §e" + label), false);
+                  return 1;
+              }
+
+              private static int setCraftInputItem(ServerCommandSource source, String name, @Nullable Item item) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  helper.setCraftInputItem(item);
+                  helper.refreshCraftScan(source.getWorld());
+                  String label = (item != null && item != Items.AIR) ? item.getName().getString() : "Любой";
+                  source.sendFeedback(() -> Text.literal("§a[" + helper.getHelperLabel() + "] §fВходной предмет крафта: §e" + label), false);
+                  return 1;
+              }
+
+              private static int setCraftInputFromHand(ServerCommandSource source, String name) {
+                  ServerPlayerEntity player = source.getPlayer();
+                  if (player == null) {
+                      source.sendError(Text.literal("Эту команду может вызывать только игрок."));
+                      return 0;
+                  }
+                  ItemStack hand = player.getMainHandStack();
+                  if (hand.isEmpty()) {
+                      source.sendError(Text.literal("Возьмите входной предмет в основную руку!"));
+                      return 0;
+                  }
+                  return setCraftInputItem(source, name, hand.getItem());
+              }
+
+              private static int setCraftTargetItem(ServerCommandSource source, String name, @Nullable Item item) {
+                  HelperEntity helper = findHelperByName(source.getWorld(), name);
+                  if (helper == null) {
+                      source.sendError(Text.literal("Помощник '" + name + "' не найден."));
+                      return 0;
+                  }
+                  helper.setCraftTargetItem(item);
+                  helper.refreshCraftScan(source.getWorld());
+                  String label = (item != null && item != Items.AIR) ? item.getName().getString() : "Авто";
+                  source.sendFeedback(() -> Text.literal("§a[" + helper.getHelperLabel() + "] §fЦель крафта: §a" + label), false);
+                  return 1;
+              }
+
+              private static int setCraftTargetFromHand(ServerCommandSource source, String name) {
+                  ServerPlayerEntity player = source.getPlayer();
+                  if (player == null) {
+                      source.sendError(Text.literal("Эту команду может вызывать только игрок."));
+                      return 0;
+                  }
+                  ItemStack hand = player.getMainHandStack();
+                  if (hand.isEmpty()) {
+                      source.sendError(Text.literal("Возьмите целевой предмет в основную руку!"));
+                      return 0;
+                  }
+                  return setCraftTargetItem(source, name, hand.getItem());
               }
 
               private static int showHelperXp(ServerCommandSource source, String name) {
@@ -8232,7 +8921,7 @@ jobs:
 
           public class HelperScreen extends HandledScreen<HelperScreenHandler> {
               private static final String[] EQUIP_HINTS = {"Ш", "Н", "П", "Б", "Р", "Л"};
-              private static final String[] TAB_LABELS = {"Инв.", "Задачи", "Копка", "Настр."};
+              private static final String[] TAB_LABELS = {"Инв.", "Задачи", "Копка", "Крафт", "Настр."};
 
               private static final int BG_OUTER = 0xFF0E1015;
               private static final int BG_MAIN = 0xFF1C1F27;
@@ -8245,6 +8934,7 @@ jobs:
               private final List<ButtonWidget> invWidgets = new ArrayList<>();
               private final List<ButtonWidget> taskWidgets = new ArrayList<>();
               private final List<ButtonWidget> miningWidgets = new ArrayList<>();
+              private final List<ButtonWidget> craftWidgets = new ArrayList<>();
               private final List<ButtonWidget> settingsWidgets = new ArrayList<>();
 
               @Nullable
@@ -8259,6 +8949,8 @@ jobs:
               private final ButtonWidget[] taskModeButtons = new ButtonWidget[HelperTask.values().length];
               private ButtonWidget chunkMinusButton;
               private ButtonWidget chunkPlusButton;
+              private ButtonWidget raidPauseMinusButton;
+              private ButtonWidget raidPausePlusButton;
               private ButtonWidget buildWallButton;
               private ButtonWidget buildFloorButton;
               private ButtonWidget buildBoxButton;
@@ -8275,6 +8967,11 @@ jobs:
               private ButtonWidget autoTorchButton;
               private ButtonWidget sealFluidsButton;
               private ButtonWidget durabilityButton;
+
+              private ButtonWidget craftToggleButton;
+              private ButtonWidget craftRadiusMinusButton;
+              private ButtonWidget craftRadiusPlusButton;
+              private ButtonWidget craftOutputButton;
 
               private ButtonWidget autoTpButton;
               private ButtonWidget armorHideButton;
@@ -8324,6 +9021,7 @@ jobs:
                   this.invWidgets.clear();
                   this.taskWidgets.clear();
                   this.miningWidgets.clear();
+                  this.craftWidgets.clear();
                   this.settingsWidgets.clear();
                   this.confirmRemove = false;
 
@@ -8344,12 +9042,13 @@ jobs:
                                   this.confirmRemove = false;
                                   clickHandlerButton(10 + tabIdx);
                               }
-                      ).dimensions(this.x + 8 + i * 68, this.y + 30, 66, 15).build());
+                      ).dimensions(this.x + 8 + i * 54, this.y + 30, 52, 15).build());
                   }
 
                   initInventoryTab();
                   initTasksTab();
                   initMiningTab();
+                  initCraftTab();
                   initSettingsTab();
 
                   this.reviveButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("§aВоскрес."), b -> sendSetting("resurrect", 0))
@@ -8381,15 +9080,15 @@ jobs:
 
               private void initTasksTab() {
                   HelperTask[] tasks = HelperTask.values();
-                  String[] labels = {"Ожидание", "Следовать", "Прогрузка", "Бой", "Копка", "Стройка", "Рейд", "Рыбалка"};
+                  String[] labels = {"Ожидание", "Следовать", "Прогрузка", "Бой", "Копка", "Стройка", "Рейд", "Рыбалка", "Крафт"};
                   for (int i = 0; i < tasks.length; i++) {
                       final int taskOrdinal = i;
-                      int col = i % 4;
-                      int row = i / 4;
+                      int col = i % 3;
+                      int row = i / 3;
                       this.taskModeButtons[i] = addTabWidget(this.taskWidgets, ButtonWidget.builder(
                               Text.literal(labels[i]),
                               b -> sendSetting("task", taskOrdinal)
-                      ).dimensions(this.x + 14 + col * 65, this.y + 62 + row * 20, 63, 17)
+                      ).dimensions(this.x + 14 + col * 87, this.y + 60 + row * 15, 85, 14)
                               .tooltip(Tooltip.of(Text.literal(tasks[i].getDisplayName())))
                               .build());
                   }
@@ -8397,61 +9096,75 @@ jobs:
                   addTabWidget(this.taskWidgets, ButtonWidget.builder(
                           Text.literal("ТП ко мне"),
                           b -> sendSetting("tp", 0)
-                  ).dimensions(this.x + 14, this.y + 113, 84, 16).build());
+                  ).dimensions(this.x + 14, this.y + 112, 84, 15).build());
 
                   addTabWidget(this.taskWidgets, ButtonWidget.builder(
                           Text.literal("На склад"),
                           b -> sendSetting("deposit_now", 0)
-                  ).dimensions(this.x + 102, this.y + 113, 84, 16).build());
+                  ).dimensions(this.x + 102, this.y + 112, 84, 15).build());
 
                   addTabWidget(this.taskWidgets, ButtonWidget.builder(
                           Text.literal("Разметчик"),
                           b -> sendSetting("wand", 0)
-                  ).dimensions(this.x + 190, this.y + 113, 84, 16)
+                  ).dimensions(this.x + 190, this.y + 112, 84, 15)
                           .tooltip(Tooltip.of(Text.literal("Выдать палку для выделения области (ЛКМ=pos1, ПКМ=pos2)")))
                           .build());
 
                   this.chunkMinusButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(
                           Text.literal("-"),
                           b -> sendSetting("chunk_radius_delta", -1)
-                  ).dimensions(this.x + 76, this.y + 133, 20, 16)
+                  ).dimensions(this.x + 76, this.y + 129, 20, 15)
                           .tooltip(Tooltip.of(Text.literal("Уменьшить радиус прогрузки чанков (мин. 3×3)")))
                           .build());
 
                   this.chunkPlusButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(
                           Text.literal("+"),
                           b -> sendSetting("chunk_radius_delta", 1)
-                  ).dimensions(this.x + 172, this.y + 133, 20, 16)
+                  ).dimensions(this.x + 172, this.y + 129, 20, 15)
                           .tooltip(Tooltip.of(Text.literal("Увеличить радиус прогрузки чанков (макс. 11×11)")))
+                          .build());
+
+                  this.raidPauseMinusButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(
+                          Text.literal("-"),
+                          b -> sendSetting("raid_pause_delta", -5)
+                  ).dimensions(this.x + 92, this.y + 146, 20, 15)
+                          .tooltip(Tooltip.of(Text.literal("Уменьшить паузу между рейдами (шаг 5 сек, мин. 5 сек)")))
+                          .build());
+
+                  this.raidPausePlusButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(
+                          Text.literal("+"),
+                          b -> sendSetting("raid_pause_delta", 5)
+                  ).dimensions(this.x + 172, this.y + 146, 20, 15)
+                          .tooltip(Tooltip.of(Text.literal("Увеличить паузу между рейдами (шаг 5 сек, макс. 60 сек)")))
                           .build());
 
                   this.buildWallButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(
                           Text.literal("Стена"),
                           b -> sendSetting("build_shape", 0)
-                  ).dimensions(this.x + 14, this.y + 174, 84, 17).build());
+                  ).dimensions(this.x + 14, this.y + 180, 84, 16).build());
 
                   this.buildFloorButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(
                           Text.literal("Пол"),
                           b -> sendSetting("build_shape", 1)
-                  ).dimensions(this.x + 102, this.y + 174, 84, 17).build());
+                  ).dimensions(this.x + 102, this.y + 180, 84, 16).build());
 
                   this.buildBoxButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(
                           Text.literal("Коробка"),
                           b -> sendSetting("build_shape", 2)
-                  ).dimensions(this.x + 190, this.y + 174, 84, 17).build());
+                  ).dimensions(this.x + 190, this.y + 180, 84, 16).build());
 
                   addTabWidget(this.taskWidgets, ButtonWidget.builder(Text.literal("-"), b -> sendSetting("build_p1_delta", -1))
-                          .dimensions(this.x + 14, this.y + 196, 20, 17).build());
+                          .dimensions(this.x + 14, this.y + 199, 20, 16).build());
                   addTabWidget(this.taskWidgets, ButtonWidget.builder(Text.literal("+"), b -> sendSetting("build_p1_delta", 1))
-                          .dimensions(this.x + 86, this.y + 196, 20, 17).build());
+                          .dimensions(this.x + 86, this.y + 199, 20, 16).build());
 
                   this.buildP2MinusButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(Text.literal("-"), b -> sendSetting("build_p2_delta", -1))
-                          .dimensions(this.x + 114, this.y + 196, 20, 17).build());
+                          .dimensions(this.x + 114, this.y + 199, 20, 16).build());
                   this.buildP2PlusButton = addTabWidget(this.taskWidgets, ButtonWidget.builder(Text.literal("+"), b -> sendSetting("build_p2_delta", 1))
-                          .dimensions(this.x + 186, this.y + 196, 20, 17).build());
+                          .dimensions(this.x + 186, this.y + 199, 20, 16).build());
 
                   addTabWidget(this.taskWidgets, ButtonWidget.builder(Text.literal("§aНачать"), b -> sendSetting("build_start", 0))
-                          .dimensions(this.x + 214, this.y + 196, 60, 17).build());
+                          .dimensions(this.x + 214, this.y + 199, 60, 16).build());
               }
 
               private void initMiningTab() {
@@ -8511,6 +9224,64 @@ jobs:
                           Text.literal("Защита прочности"),
                           b -> sendSetting("toggle_durability", 0)
                   ).dimensions(this.x + 14, this.y + 206, 258, 18).build());
+              }
+
+              private void initCraftTab() {
+                  this.craftToggleButton = addTabWidget(this.craftWidgets, ButtonWidget.builder(
+                          Text.literal("Запустить"),
+                          b -> sendSetting("craft_toggle", 0)
+                  ).dimensions(this.x + 14, this.y + 64, 84, 18)
+                          .tooltip(Tooltip.of(Text.literal("Включить/остановить автоматический крафт из сундуков")))
+                          .build());
+
+                  addTabWidget(this.craftWidgets, ButtonWidget.builder(
+                          Text.literal("Сканировать"),
+                          b -> sendSetting("craft_scan", 0)
+                  ).dimensions(this.x + 102, this.y + 64, 84, 18)
+                          .tooltip(Tooltip.of(Text.literal("Проанализировать сундуки рядом и обновить список предметов/рецептов")))
+                          .build());
+
+                  addTabWidget(this.craftWidgets, ButtonWidget.builder(
+                          Text.literal("Скрафтить ×1"),
+                          b -> sendSetting("craft_once", 0)
+                  ).dimensions(this.x + 190, this.y + 64, 84, 18)
+                          .tooltip(Tooltip.of(Text.literal("Выполнить один крафт прямо сейчас")))
+                          .build());
+
+                  addTabWidget(this.craftWidgets, ButtonWidget.builder(Text.literal("< Вход"), b -> sendSetting("craft_input_step", -1))
+                          .dimensions(this.x + 14, this.y + 113, 56, 17).build());
+                  addTabWidget(this.craftWidgets, ButtonWidget.builder(Text.literal("Вход >"), b -> sendSetting("craft_input_step", 1))
+                          .dimensions(this.x + 73, this.y + 113, 56, 17).build());
+                  addTabWidget(this.craftWidgets, ButtonWidget.builder(Text.literal("Любой"), b -> sendSetting("craft_input_any", 0))
+                          .dimensions(this.x + 132, this.y + 113, 68, 17).build());
+                  addTabWidget(this.craftWidgets, ButtonWidget.builder(Text.literal("Из руки"), b -> sendSetting("craft_input_hand", 0))
+                          .dimensions(this.x + 203, this.y + 113, 69, 17)
+                          .tooltip(Tooltip.of(Text.literal("Взять предмет из основной руки как исходный ресурс")))
+                          .build());
+
+                  addTabWidget(this.craftWidgets, ButtonWidget.builder(Text.literal("< Цель"), b -> sendSetting("craft_target_step", -1))
+                          .dimensions(this.x + 14, this.y + 161, 56, 17).build());
+                  addTabWidget(this.craftWidgets, ButtonWidget.builder(Text.literal("Цель >"), b -> sendSetting("craft_target_step", 1))
+                          .dimensions(this.x + 73, this.y + 161, 56, 17).build());
+                  addTabWidget(this.craftWidgets, ButtonWidget.builder(Text.literal("Авто"), b -> sendSetting("craft_target_auto", 0))
+                          .dimensions(this.x + 132, this.y + 161, 68, 17).build());
+                  addTabWidget(this.craftWidgets, ButtonWidget.builder(Text.literal("Из руки"), b -> sendSetting("craft_target_hand", 0))
+                          .dimensions(this.x + 203, this.y + 161, 69, 17)
+                          .tooltip(Tooltip.of(Text.literal("Взять предмет из основной руки как цель крафта")))
+                          .build());
+
+                  this.craftRadiusMinusButton = addTabWidget(this.craftWidgets, ButtonWidget.builder(Text.literal("-"), b -> sendSetting("craft_radius_delta", -1))
+                          .dimensions(this.x + 60, this.y + 193, 18, 15).build());
+                  this.craftRadiusPlusButton = addTabWidget(this.craftWidgets, ButtonWidget.builder(Text.literal("+"), b -> sendSetting("craft_radius_delta", 1))
+                          .dimensions(this.x + 102, this.y + 193, 18, 15).build());
+
+                  this.craftOutputButton = addTabWidget(this.craftWidgets, ButtonWidget.builder(Text.literal("Вых: Склад"), b -> sendSetting("craft_toggle_output", 0))
+                          .dimensions(this.x + 126, this.y + 193, 96, 15)
+                          .tooltip(Tooltip.of(Text.literal("Куда складывать результат: в указанный склад или в инвентарь помощника")))
+                          .build());
+
+                  addTabWidget(this.craftWidgets, ButtonWidget.builder(Text.literal("Сброс"), b -> sendSetting("craft_clear", 0))
+                          .dimensions(this.x + 226, this.y + 193, 46, 15).build());
               }
 
               private void initSettingsTab() {
@@ -8594,7 +9365,7 @@ jobs:
                   int tab = this.handler.getTab();
                   for (int i = 0; i < this.tabButtons.length; i++) {
                       if (this.tabButtons[i] != null) {
-                          String prefix = (i == tab) ? "§e▸ " : "§7";
+                          String prefix = (i == tab) ? "§e• " : "§7";
                           this.tabButtons[i].setMessage(Text.literal(prefix + TAB_LABELS[i]));
                           this.tabButtons[i].active = (i != tab);
                       }
@@ -8603,6 +9374,7 @@ jobs:
                   setGroupVisible(this.invWidgets, tab == HelperScreenHandler.TAB_INVENTORY);
                   setGroupVisible(this.taskWidgets, tab == HelperScreenHandler.TAB_TASKS);
                   setGroupVisible(this.miningWidgets, tab == HelperScreenHandler.TAB_MINING);
+                  setGroupVisible(this.craftWidgets, tab == HelperScreenHandler.TAB_CRAFT);
                   setGroupVisible(this.settingsWidgets, tab == HelperScreenHandler.TAB_SETTINGS);
 
                   int page = this.handler.getPage();
@@ -8620,7 +9392,7 @@ jobs:
                   }
 
                   HelperTask[] tasks = HelperTask.values();
-                  String[] taskLabels = {"Ожидание", "Следовать", "Прогрузка", "Бой", "Копка", "Стройка", "Рейд", "Рыбалка"};
+                  String[] taskLabels = {"Ожидание", "Следовать", "Прогрузка", "Бой", "Копка", "Стройка", "Рейд", "Рыбалка", "Крафт"};
                   for (int i = 0; i < tasks.length; i++) {
                       if (this.taskModeButtons[i] != null) {
                           boolean activeTask = hasData && tasks[i].name().equalsIgnoreCase(s.taskName());
@@ -8632,6 +9404,12 @@ jobs:
                       int cr = hasData ? s.chunkloadRadius() : 3;
                       this.chunkMinusButton.active = cr > 1;
                       this.chunkPlusButton.active = cr < 5;
+                  }
+
+                  if (this.raidPauseMinusButton != null && this.raidPausePlusButton != null) {
+                      int rp = hasData ? s.raidPauseSeconds() : 15;
+                      this.raidPauseMinusButton.active = rp > 5;
+                      this.raidPausePlusButton.active = rp < 60;
                   }
 
                   if (this.buildWallButton != null) {
@@ -8659,6 +9437,16 @@ jobs:
                       this.autoTorchButton.setMessage(toggleText("Факелы", hasData && s.autoTorch()));
                       this.sealFluidsButton.setMessage(toggleText("Жидкости", hasData && s.sealFluids()));
                       this.durabilityButton.setMessage(toggleText("Защита прочности (≤2 ед.)", hasData && s.toolDurability()));
+                  }
+
+                  if (this.craftToggleButton != null) {
+                      boolean crafting = hasData && "CRAFT".equalsIgnoreCase(s.taskName());
+                      this.craftToggleButton.setMessage(Text.literal(crafting ? "§c■ Стоп" : "§a▶ Запустить"));
+                      int craftR = hasData ? s.craftRadius() : 6;
+                      this.craftRadiusMinusButton.active = craftR > 1;
+                      this.craftRadiusPlusButton.active = craftR < 12;
+                      boolean toDep = !hasData || s.craftToDeposit();
+                      this.craftOutputButton.setMessage(Text.literal(toDep ? "Вых: §eСклад" : "Вых: §bИнв."));
                   }
 
                   if (this.autoTpButton != null) {
@@ -8750,14 +9538,20 @@ jobs:
                           drawPanelBox(context, gx + 212, gy + 171, 66, 74, BG_CARD, BORDER_SUBTLE);
                       }
                   } else if (tab == HelperScreenHandler.TAB_TASKS) {
-                      drawPanelBox(context, gx + 8, gy + 48, 270, 56, BG_CARD, BORDER_SUBTLE);
-                      drawPanelBox(context, gx + 8, gy + 108, 270, 46, BG_CARD, BORDER_SUBTLE);
-                      drawPanelBox(context, gx + 8, gy + 158, 270, 72, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 48, 270, 58, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 109, 270, 54, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 166, 270, 65, BG_CARD, BORDER_SUBTLE);
                       drawPanelBox(context, gx + 8, gy + 234, 270, 14, 0xFF151820, BORDER_SUBTLE);
                   } else if (tab == HelperScreenHandler.TAB_MINING) {
                       drawPanelBox(context, gx + 8, gy + 48, 270, 44, BG_CARD, BORDER_SUBTLE);
                       drawPanelBox(context, gx + 8, gy + 96, 270, 68, BG_CARD, BORDER_SUBTLE);
                       drawPanelBox(context, gx + 8, gy + 168, 270, 62, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 234, 270, 14, 0xFF151820, BORDER_SUBTLE);
+                  } else if (tab == HelperScreenHandler.TAB_CRAFT) {
+                      drawPanelBox(context, gx + 8, gy + 48, 270, 42, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 94, 270, 44, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 142, 270, 44, BG_CARD, BORDER_SUBTLE);
+                      drawPanelBox(context, gx + 8, gy + 190, 270, 40, BG_CARD, BORDER_SUBTLE);
                       drawPanelBox(context, gx + 8, gy + 234, 270, 14, 0xFF151820, BORDER_SUBTLE);
                   } else if (tab == HelperScreenHandler.TAB_SETTINGS) {
                       drawPanelBox(context, gx + 8, gy + 48, 270, 44, BG_CARD, BORDER_SUBTLE);
@@ -8814,30 +9608,36 @@ jobs:
                           }
                       }
                   } else if (tab == HelperScreenHandler.TAB_TASKS) {
-                      context.drawText(this.textRenderer, "Режим работы помощника", 14, 51, 0xFFD6DEEF, false);
+                      context.drawText(this.textRenderer, "Режим работы помощника", 14, 50, 0xFFD6DEEF, false);
 
                       int cr = this.panel != null ? this.panel.chunkloadRadius() : 3;
                       int side = cr * 2 + 1;
-                      context.drawText(this.textRenderer, "Прогрузка:", 14, 137, 0xFFB0BACF, false);
+                      context.drawText(this.textRenderer, "Прогрузка:", 14, 132, 0xFFB0BACF, false);
                       String chunkStr = side + "×" + side + " (r=" + cr + ")";
-                      context.drawText(this.textRenderer, chunkStr, 134 - this.textRenderer.getWidth(chunkStr) / 2, 137, 0xFF66C2FF, false);
-                      context.drawText(this.textRenderer, "до 11×11", 200, 137, 0xFF8B98B8, false);
+                      context.drawText(this.textRenderer, chunkStr, 134 - this.textRenderer.getWidth(chunkStr) / 2, 132, 0xFF66C2FF, false);
+                      context.drawText(this.textRenderer, "до 11×11", 200, 132, 0xFF8B98B8, false);
 
-                      context.drawText(this.textRenderer, "Строительство", 14, 162, 0xFFD6DEEF, false);
+                      int rp = this.panel != null ? this.panel.raidPauseSeconds() : 15;
+                      context.drawText(this.textRenderer, "Пауза рейда:", 14, 149, 0xFFB0BACF, false);
+                      String rpStr = rp + " сек";
+                      context.drawText(this.textRenderer, rpStr, 142 - this.textRenderer.getWidth(rpStr) / 2, 149, 0xFFFFB266, false);
+                      context.drawText(this.textRenderer, "5–60 сек", 200, 149, 0xFF8B98B8, false);
+
+                      context.drawText(this.textRenderer, "Строительство", 14, 169, 0xFFD6DEEF, false);
 
                       String shape = this.panel != null ? this.panel.buildShape() : "wall";
                       int p1 = this.panel != null ? this.panel.buildParam1() : 5;
                       int p2 = this.panel != null ? this.panel.buildParam2() : 3;
                       String l1 = "box".equals(shape) ? ("Разм:" + p1) : ("Дл:" + p1);
                       String l2 = "floor".equals(shape) ? ("Шир:" + p2) : ("Выс:" + p2);
-                      context.drawText(this.textRenderer, l1, 60 - this.textRenderer.getWidth(l1) / 2, 201, 0xFFFFFFFF, false);
+                      context.drawText(this.textRenderer, l1, 60 - this.textRenderer.getWidth(l1) / 2, 203, 0xFFFFFFFF, false);
                       if (!"box".equals(shape)) {
-                          context.drawText(this.textRenderer, l2, 160 - this.textRenderer.getWidth(l2) / 2, 201, 0xFFFFFFFF, false);
+                          context.drawText(this.textRenderer, l2, 160 - this.textRenderer.getWidth(l2) / 2, 203, 0xFFFFFFFF, false);
                       } else {
                           String dash = "куб";
-                          context.drawText(this.textRenderer, dash, 160 - this.textRenderer.getWidth(dash) / 2, 201, 0xFF8B98B8, false);
+                          context.drawText(this.textRenderer, dash, 160 - this.textRenderer.getWidth(dash) / 2, 203, 0xFF8B98B8, false);
                       }
-                      context.drawText(this.textRenderer, "Блоки берутся из инвентаря или сундука рядом (≤6 бл.)", 14, 218, 0xFF8B98B8, false);
+                      context.drawText(this.textRenderer, "Блоки берутся из инвентаря или сундука рядом (≤6 бл.)", 14, 219, 0xFF8B98B8, false);
                       drawStatusBar(context);
                   } else if (tab == HelperScreenHandler.TAB_MINING) {
                       context.drawText(this.textRenderer, "Режим копки", 14, 52, 0xFFD6DEEF, false);
@@ -8859,6 +9659,25 @@ jobs:
                       context.drawText(this.textRenderer, "Длина:", 144, 140, 0xFFB0BACF, false);
                       String lStr = String.valueOf(tLen);
                       context.drawText(this.textRenderer, lStr, 230 - this.textRenderer.getWidth(lStr) / 2, 140, 0xFFFFFFFF, false);
+                      drawStatusBar(context);
+                  } else if (tab == HelperScreenHandler.TAB_CRAFT) {
+                      context.drawText(this.textRenderer, "Автокрафт из сундуков", 14, 51, 0xFFD6DEEF, false);
+
+                      String inName = this.panel != null ? this.panel.craftInputName() : "Любой";
+                      String outName = this.panel != null ? this.panel.craftTargetName() : "Авто";
+                      context.drawText(this.textRenderer, trimToWidth("Входной предмет: " + inName, 258), 14, 98, 0xFF9AC5FF, false);
+                      context.drawText(this.textRenderer, trimToWidth("Цель крафта: " + outName, 258), 14, 146, 0xFF7BE88C, false);
+
+                      int cr = this.panel != null ? this.panel.craftRadius() : 6;
+                      context.drawText(this.textRenderer, "Радиус:", 14, 196, 0xFFB0BACF, false);
+                      String crStr = String.valueOf(cr);
+                      context.drawText(this.textRenderer, crStr, 90 - this.textRenderer.getWidth(crStr) / 2, 196, 0xFFFFFFFF, false);
+
+                      int chests = this.panel != null ? this.panel.craftChestsFound() : 0;
+                      int recipes = this.panel != null ? this.panel.craftRecipesFound() : 0;
+                      int total = this.panel != null ? this.panel.craftTotalCrafted() : 0;
+                      String stats = "Сундуков: " + chests + "  |  Рецептов: " + recipes + "  |  Всего: " + total;
+                      context.drawText(this.textRenderer, trimToWidth(stats, 258), 14, 214, 0xFFC5CEE0, false);
                       drawStatusBar(context);
                   } else if (tab == HelperScreenHandler.TAB_SETTINGS) {
                       context.drawText(this.textRenderer, "Поведение и отображение", 14, 52, 0xFFD6DEEF, false);
@@ -8918,6 +9737,7 @@ jobs:
                       case "BUILD" -> "Строит";
                       case "RAID_FARM" -> "Ферма рейдов";
                       case "FISHING" -> "Рыбалка";
+                      case "CRAFT" -> "Крафт";
                       case "KNOCKOUT" -> "✖ Нокаут";
                       default -> "Ожидание";
                   };
@@ -8932,6 +9752,7 @@ jobs:
                       case "BUILD" -> 0xFFD08CFF;
                       case "RAID_FARM" -> 0xFFFF8844;
                       case "FISHING" -> 0xFF4FD8FF;
+                      case "CRAFT" -> 0xFF8BE88E;
                       case "KNOCKOUT" -> 0xFFFF4D4D;
                       default -> 0xFF9EA8BD;
                   };
@@ -8977,6 +9798,9 @@ jobs:
               }
 
               private String trimToWidth(String text, int maxWidth) {
+                  if (text == null || text.isEmpty()) {
+                      return "";
+                  }
                   if (this.textRenderer.getWidth(text) <= maxWidth) {
                       return text;
                   }
@@ -9331,6 +10155,7 @@ jobs:
                       case "BUILD" -> "● Стройка";
                       case "RAID_FARM" -> "● Ферма рейдов";
                       case "FISHING" -> "● Рыбалка";
+                      case "CRAFT" -> "● Крафт";
                       case "KNOCKOUT" -> "✖ Нокаут";
                       default -> "● Ожидание";
                   };
@@ -9345,6 +10170,7 @@ jobs:
                       case "BUILD" -> 0xFFD08CFF;
                       case "RAID_FARM" -> 0xFFFF8844;
                       case "FISHING" -> 0xFF4FD8FF;
+                      case "CRAFT" -> 0xFF8BE88E;
                       case "KNOCKOUT" -> 0xFFFF4D4D;
                       default -> 0xFF9EA8BD;
                   };
@@ -9356,6 +10182,9 @@ jobs:
               }
 
               private String trimToWidth(String text, int maxWidth) {
+                  if (text == null || text.isEmpty()) {
+                      return "";
+                  }
                   if (this.textRenderer.getWidth(text) <= maxWidth) {
                       return text;
                   }
@@ -9570,7 +10399,7 @@ jobs:
       - name: Upload Mod Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: helperbot-2.2.0-1.21.10-fabric
+          name: helperbot-2.3.0-1.21.10-fabric
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar
