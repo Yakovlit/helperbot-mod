@@ -200,7 +200,7 @@ jobs:
                   ServerLifecycleEvents.SERVER_STOPPING.register(server -> ChunkLoadManager.clearAll());
               }
           }
-          EOF        
+          EOF       
 
       - name: Block 04 - HelperSkinRegistry (1/3)
         shell: bash
@@ -2629,7 +2629,7 @@ jobs:
                   return skin != null ? skin.texture() : DEFAULT_TEXTURE;
               }
           }
-          EOF 
+          EOF
 
       - name: Block 37 - HelperBotClient.java
         shell: bash
