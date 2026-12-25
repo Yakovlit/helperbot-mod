@@ -14,6 +14,7 @@ for fname in os.listdir(OUT_TEX_DIR):
     if fname.lower().endswith(".png"):
         os.remove(os.path.join(OUT_TEX_DIR, fname))
 
+
 def paeth(a, b, c):
     p = a + b - c
     pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
@@ -22,6 +23,7 @@ def paeth(a, b, c):
     if pb <= pc:
         return b
     return c
+
 
 def parse_png_info(path):
     with open(path, "rb") as f:
@@ -46,72 +48,73 @@ def parse_png_info(path):
     if width is None or height is None:
         return None
 
-slim = False
-bpp_map = {0: 1, 2: 3, 4: 2, 6: 4}
-if width == 64 and height == 64 and bit_depth == 8 and interlace == 0 and color_type in bpp_map:
-    try:
-        raw = zlib.decompress(b"".join(idat))
-        bpp = bpp_map[color_type]
-        stride = width * bpp
-        if len(raw) >= height * (1 + stride):
-            rows = []
-            prev = bytearray(stride)
-            offset = 0
-            for _ in range(height):
-                ftype = raw[offset]
-                offset += 1
-                scan = raw[offset:offset + stride]
-                offset += stride
-                cur = bytearray(stride)
-                if ftype == 0:
-                    cur[:] = scan
-                elif ftype == 1:
-                    for i in range(stride):
-                        a = cur[i - bpp] if i >= bpp else 0
-                        cur[i] = (scan[i] + a) & 0xFF
-                elif ftype == 2:
-                    for i in range(stride):
-                        cur[i] = (scan[i] + prev[i]) & 0xFF
-                elif ftype == 3:
-                    for i in range(stride):
-                        a = cur[i - bpp] if i >= bpp else 0
-                        b = prev[i]
-                        cur[i] = (scan[i] + ((a + b) >> 1)) & 0xFF
-                elif ftype == 4:
-                    for i in range(stride):
-                        a = cur[i - bpp] if i >= bpp else 0
-                        b = prev[i]
-                        c = prev[i - bpp] if i >= bpp else 0
-                        cur[i] = (scan[i] + paeth(a, b, c)) & 0xFF
-                else:
-                    raise ValueError(f"Unsupported PNG filter {ftype}")
-                rows.append(cur)
-                prev = cur
+    slim = False
+    bpp_map = {0: 1, 2: 3, 4: 2, 6: 4}
+    if width == 64 and height == 64 and bit_depth == 8 and interlace == 0 and color_type in bpp_map:
+        try:
+            raw = zlib.decompress(b"".join(idat))
+            bpp = bpp_map[color_type]
+            stride = width * bpp
+            if len(raw) >= height * (1 + stride):
+                rows = []
+                prev = bytearray(stride)
+                offset = 0
+                for _ in range(height):
+                    ftype = raw[offset]
+                    offset += 1
+                    scan = raw[offset:offset + stride]
+                    offset += stride
+                    cur = bytearray(stride)
+                    if ftype == 0:
+                        cur[:] = scan
+                    elif ftype == 1:
+                        for i in range(stride):
+                            a = cur[i - bpp] if i >= bpp else 0
+                            cur[i] = (scan[i] + a) & 0xFF
+                    elif ftype == 2:
+                        for i in range(stride):
+                            cur[i] = (scan[i] + prev[i]) & 0xFF
+                    elif ftype == 3:
+                        for i in range(stride):
+                            a = cur[i - bpp] if i >= bpp else 0
+                            b = prev[i]
+                            cur[i] = (scan[i] + ((a + b) >> 1)) & 0xFF
+                    elif ftype == 4:
+                        for i in range(stride):
+                            a = cur[i - bpp] if i >= bpp else 0
+                            b = prev[i]
+                            c = prev[i - bpp] if i >= bpp else 0
+                            cur[i] = (scan[i] + paeth(a, b, c)) & 0xFF
+                    else:
+                        raise ValueError(f"Unsupported PNG filter {ftype}")
+                    rows.append(cur)
+                    prev = cur
 
-            def px(x, y):
-                idx = x * bpp
-                r = rows[y]
-                if color_type == 6:
-                    return r[idx], r[idx + 1], r[idx + 2], r[idx + 3]
-                if color_type == 2:
-                    return r[idx], r[idx + 1], r[idx + 2], 255
-                if color_type == 4:
+                def px(x, y):
+                    idx = x * bpp
+                    r = rows[y]
+                    if color_type == 6:
+                        return r[idx], r[idx + 1], r[idx + 2], r[idx + 3]
+                    if color_type == 2:
+                        return r[idx], r[idx + 1], r[idx + 2], 255
+                    if color_type == 4:
+                        v = r[idx]
+                        return v, v, v, r[idx + 1]
                     v = r[idx]
-                    return v, v, v, r[idx + 1]
-                v = r[idx]
-                return v, v, v, 255
+                    return v, v, v, 255
 
-            dead_zone = [(x, y) for x in (54, 55) for y in range(20, 32)] + [
-                (x, y) for x in range(50, 56) for y in range(16, 20)
-            ]
-            if color_type in (4, 6) and all(px(x, y)[3] == 0 for x, y in dead_zone):
-                slim = True
-            elif px(0, 0)[:3] == (0, 0, 0) and all(px(x, y)[:3] == (0, 0, 0) for x, y in dead_zone):
-                slim = True
-    except Exception as exc:
-        print(f"::warning::Could not inspect pixels of {path}: {exc}")
+                dead_zone = [(x, y) for x in (54, 55) for y in range(20, 32)] + [
+                    (x, y) for x in range(50, 56) for y in range(16, 20)
+                ]
+                if color_type in (4, 6) and all(px(x, y)[3] == 0 for x, y in dead_zone):
+                    slim = True
+                elif px(0, 0)[:3] == (0, 0, 0) and all(px(x, y)[:3] == (0, 0, 0) for x, y in dead_zone):
+                    slim = True
+        except Exception as exc:
+            print(f"::warning::Could not inspect pixels of {path}: {exc}")
 
-return {"width": width, "height": height, "slim": slim}
+    return {"width": width, "height": height, "slim": slim}
+
 
 entries = []
 if os.path.isdir(SRC_DIR):
