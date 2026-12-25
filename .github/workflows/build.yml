@@ -3604,7 +3604,7 @@ jobs:
                                                   .then(CommandManager.literal("clear")
                                                           .executes(ctx -> clearBlacklist(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))
                                                   .then(CommandManager.literal("list")
-                                                          .executes(ctx -> listBlacklist(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name")))))))))
+                                                          .executes(ctx -> listBlacklist(ctx.getSource(), unquote(StringArgumentType.getString(ctx, "name"))))))))
           EOF
 
       - name: Block 28 - HelperCommands (3/9)
