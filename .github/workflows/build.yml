@@ -4656,7 +4656,7 @@ jobs:
                       }
                   }
                   if (safe == null) {
-                      safe = world.getSpawnPos();
+                      safe = world.getSpawnPoint().getPos();
                   }
                   this.requestTeleport(safe.getX() + 0.5, safe.getY() + 0.1, safe.getZ() + 0.5);
                   this.setVelocity(Vec3d.ZERO);
