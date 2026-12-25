@@ -691,7 +691,7 @@ public class HelperMiningAI {
             if (fuel.isEmpty()) storage.setStack(fuelSlot, ItemStack.EMPTY);
             stick.decrement(1);
             if (stick.isEmpty()) storage.setStack(stickSlot, ItemStack.EMPTY);
-            storage.addStack(new ItemStack(Items.TORCH, 4));
+            helper.getStorage().addStack(new ItemStack(Items.TORCH, 4));
             storage.markDirty();
             for (int i = 0; i < storage.size(); i++) {
                 if (storage.getStack(i).isOf(Items.TORCH)) {
