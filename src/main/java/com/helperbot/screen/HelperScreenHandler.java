@@ -19,13 +19,14 @@ import net.minecraft.screen.slot.Slot;
 public class HelperScreenHandler extends ScreenHandler {
     public static final int PAGE_SIZE = 50;
     public static final int TOTAL_PAGES = 2;
-    public static final int TOTAL_TABS = 5;
+    public static final int TOTAL_TABS = 6;
 
     public static final int TAB_INVENTORY = 0;
     public static final int TAB_TASKS = 1;
     public static final int TAB_MINING = 2;
     public static final int TAB_CRAFT = 3;
-    public static final int TAB_SETTINGS = 4;
+    public static final int TAB_BURN = 4;
+    public static final int TAB_SETTINGS = 5;
 
     private final Inventory storage;
     private final Inventory equipment;
@@ -72,107 +73,107 @@ public class HelperScreenHandler extends ScreenHandler {
         }
     }
 
-public int getPage() {
-    return Math.max(0, Math.min(TOTAL_PAGES - 1, this.properties.get(0)));
-}
-
-public boolean isArmorHidden() {
-    return this.properties.get(1) != 0;
-}
-
-public int getTab() {
-    return Math.max(0, Math.min(TOTAL_TABS - 1, this.properties.get(2)));
-}
-
-public boolean isForEntity(HelperEntity entity) {
-    return this.equipment instanceof HelperEquipmentInventory he && he.getEntity() == entity;
-}
-
-@Override
-public boolean onButtonClick(PlayerEntity player, int id) {
-    if (id >= 0 && id < TOTAL_PAGES) {
-        this.properties.set(0, id);
-        this.sendContentUpdates();
-        return true;
+    public int getPage() {
+        return Math.max(0, Math.min(TOTAL_PAGES - 1, this.properties.get(0)));
     }
-    if (id == 2) {
-        this.properties.set(1, this.properties.get(1) == 0 ? 1 : 0);
-        this.sendContentUpdates();
-        return true;
+
+    public boolean isArmorHidden() {
+        return this.properties.get(1) != 0;
     }
-    if (id >= 10 && id < 10 + TOTAL_TABS) {
-        this.properties.set(2, id - 10);
-        this.sendContentUpdates();
-        return true;
+
+    public int getTab() {
+        return Math.max(0, Math.min(TOTAL_TABS - 1, this.properties.get(2)));
     }
-    return false;
-}
 
-@Override
-public boolean canUse(PlayerEntity player) {
-    return this.equipment.canPlayerUse(player) && this.storage.canPlayerUse(player);
-}
-
-private int getArmorSlotIndex(EquipmentSlot slot) {
-    return switch (slot) {
-        case HEAD -> 0;
-        case CHEST -> 1;
-        case LEGS -> 2;
-        case FEET -> 3;
-        default -> -1;
-    };
-}
-
-@Override
-public ItemStack quickMove(PlayerEntity player, int slotIndex) {
-    if (this.getTab() != TAB_INVENTORY) {
-        return ItemStack.EMPTY;
+    public boolean isForEntity(HelperEntity entity) {
+        return this.equipment instanceof HelperEquipmentInventory he && he.getEntity() == entity;
     }
-    ItemStack result = ItemStack.EMPTY;
-    Slot slot = this.slots.get(slotIndex);
-    if (slot != null && slot.hasStack()) {
-        ItemStack original = slot.getStack();
-        result = original.copy();
 
-        if (slotIndex < 56) {
-            if (!this.insertItem(original, 56, 92, true)) {
-                return ItemStack.EMPTY;
-            }
-        } else {
-            boolean equipped = false;
-            EquippableComponent eq = original.get(DataComponentTypes.EQUIPPABLE);
-            if (eq != null) {
-                int armorIdx = getArmorSlotIndex(eq.slot());
-                if (armorIdx >= 0 && !this.slots.get(armorIdx).hasStack()) {
-                    equipped = this.insertItem(original, armorIdx, armorIdx + 1, false);
+    @Override
+    public boolean onButtonClick(PlayerEntity player, int id) {
+        if (id >= 0 && id < TOTAL_PAGES) {
+            this.properties.set(0, id);
+            this.sendContentUpdates();
+            return true;
+        }
+        if (id == 2) {
+            this.properties.set(1, this.properties.get(1) == 0 ? 1 : 0);
+            this.sendContentUpdates();
+            return true;
+        }
+        if (id >= 10 && id < 10 + TOTAL_TABS) {
+            this.properties.set(2, id - 10);
+            this.sendContentUpdates();
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public boolean canUse(PlayerEntity player) {
+        return this.equipment.canPlayerUse(player) && this.storage.canPlayerUse(player);
+    }
+
+    private int getArmorSlotIndex(EquipmentSlot slot) {
+        return switch (slot) {
+            case HEAD -> 0;
+            case CHEST -> 1;
+            case LEGS -> 2;
+            case FEET -> 3;
+            default -> -1;
+        };
+    }
+
+    @Override
+    public ItemStack quickMove(PlayerEntity player, int slotIndex) {
+        if (this.getTab() != TAB_INVENTORY) {
+            return ItemStack.EMPTY;
+        }
+        ItemStack result = ItemStack.EMPTY;
+        Slot slot = this.slots.get(slotIndex);
+        if (slot != null && slot.hasStack()) {
+            ItemStack original = slot.getStack();
+            result = original.copy();
+
+            if (slotIndex < 56) {
+                if (!this.insertItem(original, 56, 92, true)) {
+                    return ItemStack.EMPTY;
                 }
-            }
-            if (!equipped) {
-                if (!this.insertItem(original, 6, 56, false)) {
-                    if (slotIndex < 83) {
-                        if (!this.insertItem(original, 83, 92, false)) {
+            } else {
+                boolean equipped = false;
+                EquippableComponent eq = original.get(DataComponentTypes.EQUIPPABLE);
+                if (eq != null) {
+                    int armorIdx = getArmorSlotIndex(eq.slot());
+                    if (armorIdx >= 0 && !this.slots.get(armorIdx).hasStack()) {
+                        equipped = this.insertItem(original, armorIdx, armorIdx + 1, false);
+                    }
+                }
+                if (!equipped) {
+                    if (!this.insertItem(original, 6, 56, false)) {
+                        if (slotIndex < 83) {
+                            if (!this.insertItem(original, 83, 92, false)) {
+                                return ItemStack.EMPTY;
+                            }
+                        } else if (!this.insertItem(original, 56, 83, false)) {
                             return ItemStack.EMPTY;
                         }
-                    } else if (!this.insertItem(original, 56, 83, false)) {
-                        return ItemStack.EMPTY;
                     }
                 }
             }
-        }
 
-        if (original.isEmpty()) {
-            slot.setStack(ItemStack.EMPTY);
-        } else {
-            slot.markDirty();
-        }
+            if (original.isEmpty()) {
+                slot.setStack(ItemStack.EMPTY);
+            } else {
+                slot.markDirty();
+            }
 
-        if (original.getCount() == result.getCount()) {
-            return ItemStack.EMPTY;
+            if (original.getCount() == result.getCount()) {
+                return ItemStack.EMPTY;
+            }
+            slot.onTakeItem(player, original);
         }
-        slot.onTakeItem(player, original);
+        return result;
     }
-    return result;
-}
 
     private static class TabAwareSlot extends Slot {
         private final HelperScreenHandler handler;
