@@ -21,7 +21,7 @@ import java.util.List;
 
 public class HelperScreen extends HandledScreen<HelperScreenHandler> {
     private static final String[] EQUIP_HINTS = {"Ш", "Н", "П", "Б", "Р", "Л"};
-    private static final String[] TAB_LABELS = {"Инв.", "Задачи", "Копка", "Крафт", "Настр."};
+    private static final String[] TAB_LABELS = {"Инв.", "Задачи", "Копка", "Крафт", "Сжиг.", "Настр."};
 
     private static final int BG_OUTER = 0xFF0E1015;
     private static final int BG_MAIN = 0xFF1C1F27;
@@ -35,6 +35,7 @@ public class HelperScreen extends HandledScreen<HelperScreenHandler> {
     private final List<ButtonWidget> taskWidgets = new ArrayList<>();
     private final List<ButtonWidget> miningWidgets = new ArrayList<>();
     private final List<ButtonWidget> craftWidgets = new ArrayList<>();
+    private final List<ButtonWidget> burnWidgets = new ArrayList<>();
     private final List<ButtonWidget> settingsWidgets = new ArrayList<>();
 
     @Nullable
@@ -72,6 +73,8 @@ public class HelperScreen extends HandledScreen<HelperScreenHandler> {
     private ButtonWidget craftRadiusMinusButton;
     private ButtonWidget craftRadiusPlusButton;
     private ButtonWidget craftOutputButton;
+
+    private ButtonWidget burnToggleButton;
 
     private ButtonWidget autoTpButton;
     private ButtonWidget armorHideButton;
@@ -122,6 +125,7 @@ public class HelperScreen extends HandledScreen<HelperScreenHandler> {
         this.taskWidgets.clear();
         this.miningWidgets.clear();
         this.craftWidgets.clear();
+        this.burnWidgets.clear();
         this.settingsWidgets.clear();
         this.confirmRemove = false;
 
@@ -142,13 +146,14 @@ public class HelperScreen extends HandledScreen<HelperScreenHandler> {
                         this.confirmRemove = false;
                         clickHandlerButton(10 + tabIdx);
                     }
-            ).dimensions(this.x + 8 + i * 54, this.y + 30, 52, 15).build());
+            ).dimensions(this.x + 8 + i * 45, this.y + 30, 44, 15).build());
         }
 
         initInventoryTab();
         initTasksTab();
         initMiningTab();
         initCraftTab();
+        initBurnTab();
         initSettingsTab();
 
         this.reviveButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("§aВоскрес."), b -> sendSetting("resurrect", 0))
@@ -384,6 +389,63 @@ public class HelperScreen extends HandledScreen<HelperScreenHandler> {
                 .dimensions(this.x + 226, this.y + 193, 46, 15).build());
     }
 
+    private void initBurnTab() {
+        this.burnToggleButton = addTabWidget(this.burnWidgets, ButtonWidget.builder(
+                Text.literal("Авто: ВЫКЛ"),
+                b -> sendSetting("burn_toggle", 0)
+        ).dimensions(this.x + 14, this.y + 63, 104, 18)
+                .tooltip(Tooltip.of(Text.literal("Автоматически сжигать выбранные блоки (при копке оставляет 1 стак для затыкания лавы)")))
+                .build());
+
+        addTabWidget(this.burnWidgets, ButtonWidget.builder(
+                Text.literal("§6Сжечь сейчас"),
+                b -> sendSetting("burn_now", 0)
+        ).dimensions(this.x + 122, this.y + 63, 86, 18)
+                .tooltip(Tooltip.of(Text.literal("Немедленно сжечь все подходящие блоки из списка в инвентаре бота")))
+                .build());
+
+        addTabWidget(this.burnWidgets, ButtonWidget.builder(
+                Text.literal("Очистить"),
+                b -> sendSetting("burn_clear", 0)
+        ).dimensions(this.x + 212, this.y + 63, 60, 18)
+                .tooltip(Tooltip.of(Text.literal("Очистить список блоков для сжигания")))
+                .build());
+
+        addTabWidget(this.burnWidgets, ButtonWidget.builder(Text.literal("< Инв"), b -> sendSetting("burn_pick_step", -1))
+                .dimensions(this.x + 14, this.y + 112, 40, 17)
+                .tooltip(Tooltip.of(Text.literal("Предыдущий предмет из инвентаря помощника")))
+                .build());
+        addTabWidget(this.burnWidgets, ButtonWidget.builder(Text.literal("Инв >"), b -> sendSetting("burn_pick_step", 1))
+                .dimensions(this.x + 57, this.y + 112, 40, 17)
+                .tooltip(Tooltip.of(Text.literal("Следующий предмет из инвентаря помощника")))
+                .build());
+        addTabWidget(this.burnWidgets, ButtonWidget.builder(Text.literal("+ Выбр."), b -> sendSetting("burn_add_picked", 0))
+                .dimensions(this.x + 100, this.y + 112, 50, 17)
+                .tooltip(Tooltip.of(Text.literal("Добавить выбранный предмет из инвентаря бота в список сжигания")))
+                .build());
+        addTabWidget(this.burnWidgets, ButtonWidget.builder(Text.literal("+ Рука"), b -> sendSetting("burn_add_hand", 0))
+                .dimensions(this.x + 153, this.y + 112, 58, 17)
+                .tooltip(Tooltip.of(Text.literal("Добавить блок/предмет из вашей основной руки")))
+                .build());
+        addTabWidget(this.burnWidgets, ButtonWidget.builder(Text.literal("- Рука"), b -> sendSetting("burn_remove_hand", 0))
+                .dimensions(this.x + 214, this.y + 112, 58, 17)
+                .tooltip(Tooltip.of(Text.literal("Убрать блок/предмет из вашей основной руки из списка")))
+                .build());
+
+        addTabWidget(this.burnWidgets, ButtonWidget.builder(Text.literal("+ Мусор шахты"), b -> sendSetting("burn_preset_mine", 0))
+                .dimensions(this.x + 14, this.y + 157, 94, 18)
+                .tooltip(Tooltip.of(Text.literal("Булыжник, камень, сланец, земля, гравий, туф, андезит, диорит, гранит, незерак, базальт, чернокамень")))
+                .build());
+        addTabWidget(this.burnWidgets, ButtonWidget.builder(Text.literal("+ Булыжник"), b -> sendSetting("burn_preset_cobble", 0))
+                .dimensions(this.x + 111, this.y + 157, 76, 18)
+                .tooltip(Tooltip.of(Text.literal("Добавить булыжник и колотый глубинный сланец")))
+                .build());
+        addTabWidget(this.burnWidgets, ButtonWidget.builder(Text.literal("+ Земля/Гравий"), b -> sendSetting("burn_preset_dirt", 0))
+                .dimensions(this.x + 190, this.y + 157, 82, 18)
+                .tooltip(Tooltip.of(Text.literal("Добавить землю, гравий, песок и незерак")))
+                .build());
+    }
+
     private void initSettingsTab() {
         this.autoTpButton = addTabWidget(this.settingsWidgets, ButtonWidget.builder(
                 Text.literal("Авто-ТП"),
@@ -458,7 +520,7 @@ public class HelperScreen extends HandledScreen<HelperScreenHandler> {
         int tab = this.handler.getTab();
         for (int i = 0; i < this.tabButtons.length; i++) {
             if (this.tabButtons[i] != null) {
-                String prefix = (i == tab) ? "§e• " : "§7";
+                String prefix = (i == tab) ? "§e" : "§7";
                 this.tabButtons[i].setMessage(Text.literal(prefix + TAB_LABELS[i]));
                 this.tabButtons[i].active = (i != tab);
             }
@@ -468,6 +530,7 @@ public class HelperScreen extends HandledScreen<HelperScreenHandler> {
         setGroupVisible(this.taskWidgets, tab == HelperScreenHandler.TAB_TASKS);
         setGroupVisible(this.miningWidgets, tab == HelperScreenHandler.TAB_MINING);
         setGroupVisible(this.craftWidgets, tab == HelperScreenHandler.TAB_CRAFT);
+        setGroupVisible(this.burnWidgets, tab == HelperScreenHandler.TAB_BURN);
         setGroupVisible(this.settingsWidgets, tab == HelperScreenHandler.TAB_SETTINGS);
 
         int page = this.handler.getPage();
@@ -540,6 +603,10 @@ public class HelperScreen extends HandledScreen<HelperScreenHandler> {
             this.craftRadiusPlusButton.active = craftR < 12;
             boolean toDep = !hasData || s.craftToDeposit();
             this.craftOutputButton.setMessage(Text.literal(toDep ? "Вых: §eСклад" : "Вых: §bИнв."));
+        }
+
+        if (this.burnToggleButton != null) {
+            this.burnToggleButton.setMessage(toggleText("Авто", hasData && s.autoBurn()));
         }
 
         if (this.autoTpButton != null) {
@@ -645,6 +712,12 @@ public class HelperScreen extends HandledScreen<HelperScreenHandler> {
             drawPanelBox(context, gx + 8, gy + 94, 270, 44, BG_CARD, BORDER_SUBTLE);
             drawPanelBox(context, gx + 8, gy + 142, 270, 44, BG_CARD, BORDER_SUBTLE);
             drawPanelBox(context, gx + 8, gy + 190, 270, 40, BG_CARD, BORDER_SUBTLE);
+            drawPanelBox(context, gx + 8, gy + 234, 270, 14, 0xFF151820, BORDER_SUBTLE);
+        } else if (tab == HelperScreenHandler.TAB_BURN) {
+            drawPanelBox(context, gx + 8, gy + 48, 270, 40, BG_CARD, BORDER_SUBTLE);
+            drawPanelBox(context, gx + 8, gy + 92, 270, 44, BG_CARD, BORDER_SUBTLE);
+            drawPanelBox(context, gx + 8, gy + 140, 270, 42, BG_CARD, BORDER_SUBTLE);
+            drawPanelBox(context, gx + 8, gy + 186, 270, 44, BG_CARD, BORDER_SUBTLE);
             drawPanelBox(context, gx + 8, gy + 234, 270, 14, 0xFF151820, BORDER_SUBTLE);
         } else if (tab == HelperScreenHandler.TAB_SETTINGS) {
             drawPanelBox(context, gx + 8, gy + 48, 270, 44, BG_CARD, BORDER_SUBTLE);
@@ -771,6 +844,23 @@ public class HelperScreen extends HandledScreen<HelperScreenHandler> {
             int total = this.panel != null ? this.panel.craftTotalCrafted() : 0;
             String stats = "Сундуков: " + chests + "  |  Рецептов: " + recipes + "  |  Всего: " + total;
             context.drawText(this.textRenderer, trimToWidth(stats, 258), 14, 214, 0xFFC5CEE0, false);
+            drawStatusBar(context);
+        } else if (tab == HelperScreenHandler.TAB_BURN) {
+            context.drawText(this.textRenderer, "Сжигание блоков и мусора в инвентаре", 14, 51, 0xFFFFB266, false);
+
+            String pickName = this.panel != null ? this.panel.burnPickName() : "—";
+            context.drawText(this.textRenderer, trimToWidth("Выбор из инв. бота: " + pickName, 258), 14, 97, 0xFF9AC5FF, false);
+
+            context.drawText(this.textRenderer, "Быстрые пресеты мусора", 14, 144, 0xFFD6DEEF, false);
+
+            int count = this.panel != null ? this.panel.burnFilterCount() : 0;
+            int burned = this.panel != null ? this.panel.totalBurnedCount() : 0;
+            String preview = (this.panel != null && !this.panel.burnListPreview().isEmpty())
+                    ? this.panel.burnListPreview()
+                    : "список пуст";
+            context.drawText(this.textRenderer, trimToWidth("В списке (" + count + ")  |  Сожжено всего: " + burned + " шт.", 258), 14, 191, 0xFFFFA866, false);
+            context.drawText(this.textRenderer, trimToWidth(preview, 258), 14, 203, 0xFFD6DEEF, false);
+            context.drawText(this.textRenderer, trimToWidth("Защита: инструменты, броня, тотемы, яблоки и опыт не горят", 258), 14, 216, 0xFF8B98B8, false);
             drawStatusBar(context);
         } else if (tab == HelperScreenHandler.TAB_SETTINGS) {
             context.drawText(this.textRenderer, "Поведение и отображение", 14, 52, 0xFFD6DEEF, false);
