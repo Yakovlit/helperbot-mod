@@ -1,19 +1,23 @@
 package com.helperbot.entity;
 
 import net.minecraft.block.BlockState;
-import net.minecraft.block.Blocks;
 import net.minecraft.block.entity.BlockEntity;
+import net.minecraft.enchantment.Enchantment;
+import net.minecraft.enchantment.EnchantmentHelper;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.ExperienceOrbEntity;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.inventory.Inventory;
-import net.minecraft.item.Item;
+import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.registry.Registries;
+import net.minecraft.registry.RegistryKey;
+import net.minecraft.registry.RegistryKeys;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.sound.BlockSoundGroup;
@@ -24,7 +28,6 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
-import net.minecraft.item.BlockItem;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
@@ -33,17 +36,50 @@ import java.util.List;
 import java.util.Map;
 
 public class HelperMiningAI {
-    private static final int SKIP_DURATION_TICKS = 200; // 10 секунд
+    private static final int SOFT_SKIP_TICKS = 300;   // 15 сек (1–2 неудачи)
+    private static final int HARD_SKIP_TICKS = 6000;  // 5 мин (3+ неудачи)
+    private static final int MAX_FAILS_BEFORE_HARD = 3;
+    private static final int MAX_TARGET_ATTEMPT_TICKS = 90; // 4.5 сек без прогресса
     private static final int MAX_BOTTLES_PER_BURST = 16;
 
     private final Map<BlockPos, Long> skippedBlocks = new HashMap<>();
+    private final Map<BlockPos, Integer> failCounts = new HashMap<>();
+
+    @Nullable
+    private BlockPos currentTarget = null;
+    private int targetAttemptTicks = 0;
+    private int lastProgressTickCheck = 0;
 
     public void clearSkipped() {
         this.skippedBlocks.clear();
+        this.failCounts.clear();
+        this.currentTarget = null;
+        this.targetAttemptTicks = 0;
+    }
+
+    @Nullable
+    public BlockPos getCurrentTarget() {
+        return this.currentTarget;
+    }
+
+    public void clearCurrentTarget() {
+        this.currentTarget = null;
+        this.targetAttemptTicks = 0;
+    }
+
+    public void recordProgress() {
+        this.targetAttemptTicks = 0;
+        this.lastProgressTickCheck = 0;
     }
 
     public void skipBlock(ServerWorld world, BlockPos pos) {
-        this.skippedBlocks.put(pos.toImmutable(), world.getTime() + SKIP_DURATION_TICKS);
+        BlockPos imm = pos.toImmutable();
+        int fails = this.failCounts.merge(imm, 1, Integer::sum);
+        long duration = fails >= MAX_FAILS_BEFORE_HARD ? HARD_SKIP_TICKS : SOFT_SKIP_TICKS;
+        this.skippedBlocks.put(imm, world.getTime() + duration);
+        if (imm.equals(this.currentTarget)) {
+            clearCurrentTarget();
+        }
     }
 
     public boolean isSkipped(ServerWorld world, BlockPos pos) {
@@ -58,6 +94,10 @@ public class HelperMiningAI {
         return true;
     }
 
+    public boolean isHardSkipped(ServerWorld world, BlockPos pos) {
+        return isSkipped(world, pos) && this.failCounts.getOrDefault(pos, 0) >= MAX_FAILS_BEFORE_HARD;
+    }
+
     public void pruneExpiredSkips(ServerWorld world) {
         long now = world.getTime();
         Iterator<Map.Entry<BlockPos, Long>> it = this.skippedBlocks.entrySet().iterator();
@@ -68,9 +108,47 @@ public class HelperMiningAI {
         }
     }
 
-    public boolean hasSkippedBlocks(ServerWorld world) {
+    public boolean hasSoftSkippedBlocks(ServerWorld world) {
         pruneExpiredSkips(world);
-        return !this.skippedBlocks.isEmpty();
+        for (BlockPos pos : this.skippedBlocks.keySet()) {
+            if (this.failCounts.getOrDefault(pos, 0) < MAX_FAILS_BEFORE_HARD) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Снимает мягкий пропуск с блока с наименьшим оставшимся временем,
+     * чтобы бот не завершал работу раньше времени, пока есть доступные блоки.
+     */
+    @Nullable
+    public BlockPos releaseSoonestSoftSkip(ServerWorld world, List<BlockPos> cache, boolean oresOnly, HelperEntity helper) {
+        pruneExpiredSkips(world);
+        BlockPos best = null;
+        long earliest = Long.MAX_VALUE;
+        for (int i = cache.size() - 1; i >= 0; i--) {
+            BlockPos pos = cache.get(i);
+            if (!world.isInBuildLimit(pos) || !helper.isMineableForMode(world, pos, oresOnly)) {
+                cache.remove(i);
+                this.skippedBlocks.remove(pos);
+                continue;
+            }
+            if (this.failCounts.getOrDefault(pos, 0) >= MAX_FAILS_BEFORE_HARD) {
+                continue;
+            }
+            Long until = this.skippedBlocks.get(pos);
+            if (until != null && until < earliest) {
+                earliest = until;
+                best = pos;
+            }
+        }
+        if (best != null) {
+            this.skippedBlocks.remove(best);
+            this.currentTarget = best.toImmutable();
+            this.targetAttemptTicks = 0;
+        }
+        return best;
     }
 
     // ==================== ПОЧИНКА И ОПЫТ ====================
@@ -128,23 +206,14 @@ public class HelperMiningAI {
         return xpCost;
     }
 
-    /**
-     * Приоритетная починка:
-     * 1) инструмент в основной руке
-     * 2) сильно изношенные инструменты с Починкой в хранилище (<=15 или <=25%)
-     * 3) остальная экипировка (броня и левая рука)
-     * 4) остальные повреждённые предметы с Починкой в хранилище
-     */
     public int repairAllMendingGear(ServerWorld world, HelperEntity helper, int xp) {
         int remaining = xp;
         Inventory storage = helper.getStorage();
 
-        // 1. Основная рука в первую очередь
         if (remaining > 0) {
             remaining -= repairSingleStackMending(world, helper.getMainHandStack(), remaining);
         }
 
-        // 2. Критически изношенные предметы с Починкой в инвентаре
         boolean storageChanged = false;
         for (int i = 0; i < storage.size() && remaining > 0; i++) {
             ItemStack st = storage.getStack(i);
@@ -157,7 +226,6 @@ public class HelperMiningAI {
             }
         }
 
-        // 3. Остальная экипировка
         for (EquipmentSlot slot : HelperEquipmentInventory.SLOTS) {
             if (slot == EquipmentSlot.MAINHAND || remaining <= 0) {
                 continue;
@@ -165,7 +233,6 @@ public class HelperMiningAI {
             remaining -= repairSingleStackMending(world, helper.getEquippedStack(slot), remaining);
         }
 
-        // 4. Все остальные предметы в хранилище
         for (int i = 0; i < storage.size() && remaining > 0; i++) {
             int used = repairSingleStackMending(world, storage.getStack(i), remaining);
             if (used > 0) {
@@ -180,12 +247,6 @@ public class HelperMiningAI {
         return remaining;
     }
 
-    /**
-     * Активно пытается починить конкретный инструмент с Починкой:
-     * 1) использует накопленный storedXp
-     * 2) притягивает/собирает сферы опыта в радиусе 10 блоков
-     * 3) использует Пузырьки опыта (из инвентаря или соседних сундуков)
-     */
     public boolean tryMendToolNow(ServerWorld world, HelperEntity helper, ItemStack tool, boolean emergency) {
         if (!hasMending(world, tool) || tool.getDamage() <= 0) {
             return false;
@@ -193,14 +254,11 @@ public class HelperMiningAI {
         int before = tool.getDamage();
         int targetDamage = emergency ? Math.min(before, (int) Math.floor(tool.getMaxDamage() * 0.15)) : 0;
 
-        // 1. Сначала берём накопленный опыт
         int pool = helper.takeStoredXp();
         if (pool > 0) {
-            int used = repairSingleStackMending(world, tool, pool);
-            pool -= used;
+            pool -= repairSingleStackMending(world, tool, pool);
         }
 
-        // 2. Если нужно ещё — собираем сферы опыта поблизости (расширенный радиус 10 бл.)
         if (tool.getDamage() > targetDamage) {
             Box wideBox = helper.getBoundingBox().expand(10.0, 6.0, 10.0);
             List<ExperienceOrbEntity> orbs = world.getEntitiesByClass(
@@ -213,12 +271,10 @@ public class HelperMiningAI {
                 orb.discard();
             }
             if (pool > 0) {
-                int used = repairSingleStackMending(world, tool, pool);
-                pool -= used;
+                pool -= repairSingleStackMending(world, tool, pool);
             }
         }
 
-        // 3. Если прочность всё ещё низкая — тратим пузырьки опыта (инвентарь, потом сундуки рядом)
         int lowThreshold = Math.max(15, tool.getMaxDamage() / 4);
         boolean shouldUseBottles = emergency || getRemainingDurability(tool) <= lowThreshold;
         int bottlesUsed = 0;
@@ -227,13 +283,11 @@ public class HelperMiningAI {
                 break;
             }
             bottlesUsed++;
-            int bottleXp = 3 + world.getRandom().nextInt(5) + world.getRandom().nextInt(5); // 3..11 (ваниль)
+            int bottleXp = 3 + world.getRandom().nextInt(5) + world.getRandom().nextInt(5);
             pool += bottleXp;
-            int used = repairSingleStackMending(world, tool, pool);
-            pool -= used;
+            pool -= repairSingleStackMending(world, tool, pool);
         }
 
-        // Остаток опыта возвращаем в копилку бота (и заодно чиним броню/прочее)
         if (pool > 0) {
             helper.addExperienceAndMend(world, pool);
         }
@@ -294,13 +348,9 @@ public class HelperMiningAI {
         if (unbreaking <= 0) {
             return true;
         }
-        // Ванильная формула для инструментов: шанс траты 1 / (level + 1)
         return world.getRandom().nextInt(unbreaking + 1) == 0;
     }
 
-    /**
-     * Ванильное количество опыта за сломанную руду/блок (0 при Шёлковом касании).
-     */
     public int getBlockXpDrop(ServerWorld world, BlockState state, ItemStack tool) {
         if (!tool.isEmpty() && getEnchantmentLevel(world, tool, Enchantments.SILK_TOUCH) > 0) {
             return 0;
@@ -392,20 +442,17 @@ public class HelperMiningAI {
             }
         } else if (isFortuneOre(blockId)) {
             if (needMendingXp && isXpDroppingOre(blockId) && silkTouch > 0) {
-                // Нужен опыт для Починки — избегаем Шёлкового касания!
                 score -= 250.0f;
             } else if (fortune > 0) {
                 score += fortune * 40.0f;
             }
         }
 
-        // Бонус за живучесть инструмента
         score += unbreaking * 6.0f;
         if (mending > 0) {
             score += 12.0f;
         }
 
-        // Лёгкое предпочтение более целому инструменту при прочих равных
         if (stack.isDamageable()) {
             float ratio = (float) getRemainingDurability(stack) / Math.max(1, stack.getMaxDamage());
             if (ratio < 0.10f) {
@@ -449,7 +496,6 @@ public class HelperMiningAI {
             return true;
         }
 
-        // Упреждающая починка если есть Починка и прочность <= 25% (или <= 15)
         if (isLowMendingTool(world, held)) {
             tryMendToolNow(world, helper, held, getRemainingDurability(held) <= 2);
         }
@@ -458,7 +504,6 @@ public class HelperMiningAI {
             return true;
         }
 
-        // Даже после попытки починки осталось <= 2 — бережно убираем инструмент в инвентарь
         int emptySlot = helper.findEmptyStorageSlot();
         if (emptySlot >= 0) {
             boolean hadMending = hasMending(world, held);
@@ -520,11 +565,10 @@ public class HelperMiningAI {
         return Math.max(2, Math.min(60, ticks));
     }
 
-    // ==================== УМНЫЙ ВЫБОР БЛОКА ====================
+    // ==================== УМНЫЙ ВЫБОР И УДЕРЖАНИЕ ЦЕЛИ ====================
 
     public boolean isSafeToBreak(ServerWorld world, HelperEntity helper, BlockPos pos) {
         BlockPos feet = helper.getBlockPos();
-        // Не подкапываем блок прямо под своими ногами, если под ним лава, пустота или глубокий обрыв
         if (pos.equals(feet.down())) {
             for (int depth = 1; depth <= 5; depth++) {
                 BlockPos below = pos.down(depth);
@@ -546,7 +590,9 @@ public class HelperMiningAI {
     public boolean hasExposedFace(ServerWorld world, BlockPos pos) {
         for (Direction dir : Direction.values()) {
             BlockPos n = pos.offset(dir);
-            if (world.isInBuildLimit(n) && world.getBlockState(n).getCollisionShape(world, n).isEmpty() && world.getFluidState(n).isEmpty()) {
+            if (world.isInBuildLimit(n)
+                    && world.getBlockState(n).getCollisionShape(world, n).isEmpty()
+                    && world.getFluidState(n).isEmpty()) {
                 return true;
             }
         }
@@ -561,6 +607,20 @@ public class HelperMiningAI {
             boolean oresOnly
     ) {
         pruneExpiredSkips(world);
+
+        // 1. Сначала удерживаем текущую цель, чтобы бот не метался между блоками
+        if (this.currentTarget != null) {
+            BlockPos cur = this.currentTarget;
+            if (world.isInBuildLimit(cur)
+                    && helper.isMineableForMode(world, cur, oresOnly)
+                    && !isSkipped(world, cur)
+                    && isSafeToBreak(world, helper, cur)
+                    && helper.squaredDistanceTo(Vec3d.ofCenter(cur)) <= 256.0) {
+                return cur;
+            }
+            clearCurrentTarget();
+        }
+
         boolean needXp = needsMendingXp(world, helper);
         BlockPos feet = helper.getBlockPos();
 
@@ -571,6 +631,8 @@ public class HelperMiningAI {
             BlockPos pos = cache.get(i);
             if (!world.isInBuildLimit(pos) || !helper.isMineableForMode(world, pos, oresOnly)) {
                 cache.remove(i);
+                this.skippedBlocks.remove(pos);
+                this.failCounts.remove(pos);
                 continue;
             }
             if (isSkipped(world, pos) || !isSafeToBreak(world, helper, pos)) {
@@ -580,29 +642,25 @@ public class HelperMiningAI {
             double distSq = helper.squaredDistanceTo(Vec3d.ofCenter(pos));
             double score = -distSq;
 
-            // Бонус за тот же уровень Y (ровная зачистка слоя без беготни вверх-вниз)
             int dy = Math.abs(pos.getY() - feet.getY());
             if (dy <= 1) {
-                score += 18.0;
+                score += 22.0;
             } else {
-                score -= dy * 4.0;
+                score -= dy * 4.5;
             }
 
-            // Не трогать блок прямо под собой, если рядом есть другие
             if (pos.equals(feet.down())) {
-                score -= 60.0;
+                score -= 65.0;
             }
 
-            // Приоритет открытым блокам/рудам
             if (hasExposedFace(world, pos)) {
                 score += 14.0;
             }
 
-            // Если кирка с Починкой требует опыта — руды с опытом в приоритет!
             if (needXp) {
                 Identifier id = Registries.BLOCK.getId(world.getBlockState(pos).getBlock());
                 if (isXpDroppingOre(id)) {
-                    score += 80.0;
+                    score += 85.0;
                 }
             }
 
@@ -610,6 +668,11 @@ public class HelperMiningAI {
                 bestScore = score;
                 best = pos;
             }
+        }
+
+        if (best != null) {
+            this.currentTarget = best.toImmutable();
+            this.targetAttemptTicks = 0;
         }
         return best;
     }
@@ -662,7 +725,7 @@ public class HelperMiningAI {
     }
 
     public int ensureTorchSlot(HelperEntity helper) {
-        Inventory storage = helper.getStorage();
+        SimpleInventory storage = helper.getStorage();
         for (int i = 0; i < storage.size(); i++) {
             if (storage.getStack(i).isOf(Items.TORCH)) {
                 return i;
@@ -672,7 +735,6 @@ public class HelperMiningAI {
             return 100;
         }
 
-        // Автокрафт факелов (уголь/древесный уголь + палка -> 4 факела)
         int fuelSlot = -1;
         int stickSlot = -1;
         for (int i = 0; i < storage.size(); i++) {
@@ -691,7 +753,7 @@ public class HelperMiningAI {
             if (fuel.isEmpty()) storage.setStack(fuelSlot, ItemStack.EMPTY);
             stick.decrement(1);
             if (stick.isEmpty()) storage.setStack(stickSlot, ItemStack.EMPTY);
-            helper.getStorage().addStack(new ItemStack(Items.TORCH, 4));
+            storage.addStack(new ItemStack(Items.TORCH, 4));
             storage.markDirty();
             for (int i = 0; i < storage.size(); i++) {
                 if (storage.getStack(i).isOf(Items.TORCH)) {
@@ -702,25 +764,62 @@ public class HelperMiningAI {
         return -1;
     }
 
-    // ==================== УМНОЕ ДВИЖЕНИЕ ПРИ КОПКЕ ====================
+    // ==================== СУПЕР-УМНОЕ ДВИЖЕНИЕ (АНТИ-ЗАСТРЕВАНИЕ) ====================
 
     public void tickSmartMovementAssist(ServerWorld world, HelperEntity helper, BlockPos targetPos, MiningCallbacks cb) {
+        this.targetAttemptTicks++;
         BlockPos feet = helper.getBlockPos();
         int stepX = Integer.signum(targetPos.getX() - feet.getX());
         int stepZ = Integer.signum(targetPos.getZ() - feet.getZ());
 
-        // 1. Расчищаем препятствие при столкновении со стеной (сначала на уровне головы)
-        if (helper.horizontalCollision && cb.canBreakObstacle()) {
+        // 0. Если бот в воде — помогаем всплывать и выбраться из водяной ямы
+        if (helper.isSubmergedInWater() || helper.isTouchingWater()) {
+            Vec3d vel = helper.getVelocity();
+            helper.setVelocity(vel.x, Math.max(vel.y, 0.16), vel.z);
+            helper.getJumpControl().setActive();
+        }
+
+        // 0.5. Если лава прямо рядом с ногами — пытаемся заткнуть
+        if (helper.isSealFluids()) {
+            for (Direction dir : Direction.Type.HORIZONTAL) {
+                BlockPos adj = feet.offset(dir);
+                if (world.isInBuildLimit(adj) && world.getFluidState(adj).isIn(FluidTags.LAVA)) {
+                    if (helper.tryPlaceTempBlock(world, adj)) {
+                        cb.onScaffoldPlaced();
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 1. Слишком долго нет прогресса по цели — пробуем ТП к безопасной точке или пропускаем цель
+        if (this.targetAttemptTicks >= MAX_TARGET_ATTEMPT_TICKS) {
+            if (!trySafeEscapeTeleport(world, helper, targetPos)) {
+                skipBlock(world, targetPos);
+            }
+            cb.resetStuck();
+            this.targetAttemptTicks = 0;
+            return;
+        }
+
+        // 2. Расчистка стенки, угла и потолка (анти-застревание в диагоналях и низких проходах)
+        boolean navStalled = helper.getNavigation().isIdle() && helper.squaredDistanceTo(Vec3d.ofCenter(targetPos)) > 20.25;
+        if ((helper.horizontalCollision || navStalled) && cb.canBreakObstacle()) {
             BlockPos[] obstacles = {
+                    feet.add(stepX, 2, stepZ),
                     feet.add(stepX, 1, stepZ),
                     feet.add(stepX, 0, stepZ),
                     feet.add(stepX, 1, 0),
                     feet.add(stepX, 0, 0),
                     feet.add(0, 1, stepZ),
-                    feet.add(0, 0, stepZ)
+                    feet.add(0, 0, stepZ),
+                    feet.up(2)
             };
             for (BlockPos ob : obstacles) {
-                if (!ob.equals(feet) && world.isInBuildLimit(ob) && helper.isMineable(world, ob)
+                if (!ob.equals(feet) && !ob.equals(feet.up())
+                        && world.isInBuildLimit(ob)
+                        && !world.getBlockState(ob).getCollisionShape(world, ob).isEmpty()
+                        && helper.isMineable(world, ob)
                         && helper.squaredDistanceTo(Vec3d.ofCenter(ob)) <= 20.25) {
                     if (cb.tryMineObstacle(ob)) {
                         return;
@@ -729,7 +828,7 @@ public class HelperMiningAI {
             }
         }
 
-        // 2. Мостик над ямой/лавой
+        // 3. Мостик над ямой/обрывом/лавой при движении вперёд
         if (cb.canScaffold() && (stepX != 0 || stepZ != 0) && targetPos.getY() >= feet.getY() - 2) {
             BlockPos ahead = feet.add(stepX, 0, stepZ);
             BlockPos belowAhead = ahead.down();
@@ -741,20 +840,32 @@ public class HelperMiningAI {
                     return;
                 }
             }
+            // Страховочный шаг по осям, если диагональ закрыта или висит над пустотой
+            if (stepX != 0 && stepZ != 0) {
+                BlockPos belowX = feet.add(stepX, -1, 0);
+                if (world.isInBuildLimit(belowX) && world.getBlockState(belowX).isReplaceable()
+                        && world.getBlockState(feet.add(stepX, 0, 0)).getCollisionShape(world, feet.add(stepX, 0, 0)).isEmpty()) {
+                    if (helper.tryPlaceTempBlock(world, belowX)) {
+                        cb.onScaffoldPlaced();
+                        return;
+                    }
+                }
+            }
         }
 
-        // 3. Проверка на застревание и трассировка луча до цели
-        int stuck = cb.updateAndGetStuckTicks();
-        if (stuck < 12) {
+        // 4. Ускоренная проверка застревания (если путь пуст — счётчик копится быстрее)
+        int stuck = cb.updateAndGetStuckTicks(navStalled);
+        if (stuck < 10) {
             return;
         }
 
+        // 5. Трассировка луча от глаз до цели — сносим любой мешающий разрушимый блок
         Vec3d eye = helper.getEyePos();
         Vec3d dir = Vec3d.ofCenter(targetPos).subtract(eye);
         double len = dir.length();
         if (len > 0.5) {
             Vec3d norm = dir.normalize();
-            for (double d = 1.0; d <= Math.min(3.5, len); d += 0.75) {
+            for (double d = 0.8; d <= Math.min(4.0, len); d += 0.65) {
                 BlockPos rayPos = BlockPos.ofFloored(eye.add(norm.multiply(d)));
                 if (world.isInBuildLimit(rayPos) && !rayPos.equals(targetPos)) {
                     BlockState rs = world.getBlockState(rayPos);
@@ -764,8 +875,9 @@ public class HelperMiningAI {
                                 return;
                             }
                         } else if (stuck >= 24) {
-                            // Непроходимый блок (сундук / бедрок / ЧС) — пропускаем цель!
-                            skipBlock(world, targetPos);
+                            if (!trySafeEscapeTeleport(world, helper, targetPos)) {
+                                skipBlock(world, targetPos);
+                            }
                             cb.resetStuck();
                             return;
                         }
@@ -774,45 +886,75 @@ public class HelperMiningAI {
             }
         }
 
-        // 4. Подъём вверх столбом, если цель выше
+        // 6. Если цель выше — аккуратно чистим потолок и столбимся ровно по центру блока
         if (targetPos.getY() > feet.getY() + 1 && cb.canScaffold()) {
             BlockPos headClear = feet.up(2);
             if (world.isInBuildLimit(headClear) && !world.getBlockState(headClear).getCollisionShape(world, headClear).isEmpty()) {
                 if (helper.isMineable(world, headClear) && cb.tryMineObstacle(headClear)) {
                     return;
                 }
-            } else if (helper.tryPlaceTempBlock(world, feet)) {
-                helper.setPosition(helper.getX(), feet.getY() + 1.02, helper.getZ());
+            } else if (world.getBlockState(feet.up()).getCollisionShape(world, feet.up()).isEmpty()
+                    && helper.tryPlaceTempBlock(world, feet)) {
+                helper.setVelocity(0.0, 0.0, 0.0);
+                helper.setPosition(feet.getX() + 0.5, feet.getY() + 1.02, feet.getZ() + 0.5);
                 cb.onScaffoldPlaced();
                 return;
             }
         }
 
-        // 5. Если всё равно застрял надолго — безопасный ТП или пропуск блока
-        if (stuck >= 60) {
-            BlockPos safe = helper.findSafeTeleportPos(world, targetPos);
-            if (safe == null && world.isInBuildLimit(targetPos.up()) && helper.isSafeTeleportSpot(world, targetPos.up())) {
-                safe = targetPos.up();
-            }
-            if (safe != null) {
-                helper.requestTeleport(safe.getX() + 0.5, safe.getY(), safe.getZ() + 0.5);
-                helper.onLanding();
-                helper.getNavigation().stop();
-            } else {
+        // 7. Если бот всё ещё застрял — безопасный ТП к цели или пропуск
+        if (stuck >= 48) {
+            if (!trySafeEscapeTeleport(world, helper, targetPos)) {
                 skipBlock(world, targetPos);
             }
             cb.resetStuck();
         }
     }
 
-    private int getEnchantmentLevel(ServerWorld world, ItemStack stack, net.minecraft.registry.RegistryKey<net.minecraft.enchantment.Enchantment> key) {
+    private boolean trySafeEscapeTeleport(ServerWorld world, HelperEntity helper, BlockPos targetPos) {
+        BlockPos best = null;
+        double bestDist = Double.MAX_VALUE;
+
+        // Ищем безопасную точку прямо рядом с целевым блоком (сначала на том же уровне или сверху)
+        for (int dy = 1; dy >= -2; dy--) {
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    if (dx == 0 && dz == 0 && dy == 0) continue;
+                    BlockPos cand = targetPos.add(dx, dy, dz);
+                    if (!helper.isSafeTeleportSpot(world, cand)) continue;
+                    double d = cand.getSquaredDistance(targetPos);
+                    if (d <= 12.0 && d < bestDist) {
+                        bestDist = d;
+                        best = cand;
+                    }
+                }
+            }
+        }
+        if (best == null) {
+            best = helper.findSafeTeleportPos(world, targetPos);
+        }
+        if (best == null) {
+            return false;
+        }
+        // Не телепортируемся в ту же самую точку, где уже застряли
+        if (best.equals(helper.getBlockPos())) {
+            return false;
+        }
+        helper.requestTeleport(best.getX() + 0.5, best.getY(), best.getZ() + 0.5);
+        helper.setVelocity(Vec3d.ZERO);
+        helper.onLanding();
+        helper.getNavigation().stop();
+        return true;
+    }
+
+    private int getEnchantmentLevel(ServerWorld world, ItemStack stack, RegistryKey<Enchantment> key) {
         if (stack.isEmpty()) {
             return 0;
         }
         return world.getRegistryManager()
-                .getOrThrow(net.minecraft.registry.RegistryKeys.ENCHANTMENT)
+                .getOrThrow(RegistryKeys.ENCHANTMENT)
                 .getOptional(key)
-                .map(entry -> net.minecraft.enchantment.EnchantmentHelper.getLevel(entry, stack))
+                .map(entry -> EnchantmentHelper.getLevel(entry, stack))
                 .orElse(0);
     }
 
@@ -821,7 +963,7 @@ public class HelperMiningAI {
         boolean tryMineObstacle(BlockPos pos);
         boolean canScaffold();
         void onScaffoldPlaced();
-        int updateAndGetStuckTicks();
+        int updateAndGetStuckTicks(boolean navStalled);
         void resetStuck();
     }
 }
