@@ -119,6 +119,13 @@ public class HelperEntity extends PathAwareEntity {
     private final Set<Identifier> mineFilter = new LinkedHashSet<>();
     private final Set<Identifier> mineBlacklist = new LinkedHashSet<>();
 
+    private final Set<Identifier> burnFilter = new LinkedHashSet<>();
+    private boolean autoBurn = false;
+    private int burnTicker = 0;
+    private int totalBurnedCount = 0;
+    @Nullable
+    private Identifier burnPickId = null;
+
     private HelperTask task = HelperTask.IDLE;
     private BlockPos homePos = BlockPos.ORIGIN;
     private boolean hasHomePos = false;
@@ -576,7 +583,8 @@ public class HelperEntity extends PathAwareEntity {
         }
     }
 
-    @Override
+// === КОНЕЦ ЧАСТИ 1/4 ===
+@Override
     protected void mobTick(ServerWorld world) {
         super.mobTick(world);
 
@@ -637,6 +645,14 @@ public class HelperEntity extends PathAwareEntity {
         if (this.armorTicker >= 20) {
             this.armorTicker = 0;
             tickAutoArmor();
+        }
+
+        this.burnTicker++;
+        if (this.burnTicker >= 20) {
+            this.burnTicker = 0;
+            if (this.autoBurn && !this.burnFilter.isEmpty()) {
+                burnMatchingItems(world, true);
+            }
         }
 
         this.borderTicker++;
@@ -890,6 +906,7 @@ public class HelperEntity extends PathAwareEntity {
             this.task = HelperTask.IDLE;
             this.stuckTicks = 0;
             this.lastMoveCheckPos = null;
+            this.miningAI.clearCurrentTarget();
             String scope = switch (this.mineMode) {
                 case "tunnel" -> "туннель (" + this.tunnelWidth + "x" + this.tunnelHeight + ", длина " + this.tunnelLength + ")";
                 case "stair" -> "лестницу вниз до Y=" + this.stairTargetY;
@@ -909,7 +926,7 @@ public class HelperEntity extends PathAwareEntity {
         this.getLookControl().lookAt(center.x, center.y, center.z);
         double distSq = this.squaredDistanceTo(center);
 
-        if (distSq <= 16.0) {
+        if (distSq <= 20.25) {
             this.getNavigation().stop();
             this.stuckTicks = 0;
             this.lastMoveCheckPos = null;
@@ -918,14 +935,15 @@ public class HelperEntity extends PathAwareEntity {
                 mineBlockDirect(world, targetPos, true);
             }
         } else {
-            this.getNavigation().startMovingTo(center.x, targetPos.getY(), center.z, 1.15);
+            this.getNavigation().startMovingTo(center.x, targetPos.getY(), center.z, 1.18);
             tickMiningMovementAssist(world, targetPos);
         }
     }
 
     private boolean mineBlockDirect(ServerWorld world, BlockPos targetPos, boolean runModeExtras) {
         if (this.sealFluids && this.miningAI.sealNearbyFluidsSmart(world, this, targetPos)) {
-            this.actionCooldown = 6;
+            this.miningAI.recordProgress();
+            this.actionCooldown = 5;
             return false;
         }
 
@@ -946,6 +964,7 @@ public class HelperEntity extends PathAwareEntity {
         List<ItemStack> drops = Block.getDroppedStacks(state, world, targetPos, null, this, tool);
         this.swingHand(Hand.MAIN_HAND);
         world.breakBlock(targetPos, false, this);
+        this.miningAI.recordProgress();
         damageMainHandTool(world);
 
         for (ItemStack drop : drops) {
@@ -966,6 +985,9 @@ public class HelperEntity extends PathAwareEntity {
             if ("stair".equals(this.mineMode)) {
                 ensureStairStep(world, targetPos);
             }
+            if ("tunnel".equals(this.mineMode)) {
+                ensureTunnelFloor(world, targetPos);
+            }
             if (this.autoTorch && ("tunnel".equals(this.mineMode) || "stair".equals(this.mineMode))) {
                 tickAutoTorch(world, true);
             }
@@ -975,8 +997,7 @@ public class HelperEntity extends PathAwareEntity {
         return true;
     }
 
-// === КОНЕЦ ЧАСТИ 1/2 ===
-@Nullable
+    @Nullable
     private BlockPos findNextMineBlock(ServerWorld world) {
         if ("tunnel".equals(this.mineMode)) {
             return findNextTunnelBlock(world);
@@ -987,7 +1008,7 @@ public class HelperEntity extends PathAwareEntity {
         if ("vein".equals(this.mineMode)) {
             while (!this.veinQueue.isEmpty()) {
                 BlockPos queued = this.veinQueue.poll();
-                if (world.isInBuildLimit(queued) && isMineable(world, queued)) {
+                if (world.isInBuildLimit(queued) && !this.miningAI.isSkipped(world, queued) && isMineable(world, queued)) {
                     return queued;
                 }
             }
@@ -1004,7 +1025,9 @@ public class HelperEntity extends PathAwareEntity {
             for (int y = this.tunnelHeight - 1; y >= 0; y--) {
                 for (int w = 0; w < this.tunnelWidth; w++) {
                     BlockPos pos = this.mineOrigin.offset(forward, d).offset(right, w).up(y);
-                    if (world.isInBuildLimit(pos) && isMineable(world, pos)) {
+                    if (world.isInBuildLimit(pos)
+                            && !this.miningAI.isSkipped(world, pos)
+                            && isMineable(world, pos)) {
                         return pos;
                     }
                 }
@@ -1021,7 +1044,9 @@ public class HelperEntity extends PathAwareEntity {
             BlockPos floorPos = this.mineOrigin.offset(forward, step).down(step);
             for (int y = 2; y >= 0; y--) {
                 BlockPos pos = floorPos.up(y);
-                if (world.isInBuildLimit(pos) && isMineable(world, pos)) {
+                if (world.isInBuildLimit(pos)
+                        && !this.miningAI.isSkipped(world, pos)
+                        && isMineable(world, pos)) {
                     return pos;
                 }
             }
@@ -1093,6 +1118,14 @@ public class HelperEntity extends PathAwareEntity {
         if (afterScan != null) {
             this.scanInProgress = false;
             return afterScan;
+        }
+
+        if (this.cachedLayerY < minY && this.miningAI.hasSoftSkippedBlocks(world)) {
+            BlockPos retry = this.miningAI.releaseSoonestSoftSkip(world, this.cachedLayerBlocks, oresOnly, this);
+            if (retry != null) {
+                this.scanInProgress = false;
+                return retry;
+            }
         }
 
         this.scanInProgress = this.cachedLayerY >= minY;
@@ -1367,7 +1400,8 @@ public class HelperEntity extends PathAwareEntity {
         super.onRemoval(world, reason);
     }
 
-    private boolean isValidCombatTarget(@Nullable LivingEntity entity) {
+// === КОНЕЦ ЧАСТИ 2/4 ===
+private boolean isValidCombatTarget(@Nullable LivingEntity entity) {
         if (entity == null || !entity.isAlive() || entity.isRemoved() || entity == this) {
             return false;
         }
@@ -2049,8 +2083,7 @@ public class HelperEntity extends PathAwareEntity {
         this.savedToolSlot = -1;
     }
 
-// === КОНЕЦ ЧАСТИ 2A ===
-private void invalidateMineCache() {
+    private void invalidateMineCache() {
         this.cachedLayerBlocks.clear();
         this.cachedLayerY = Integer.MIN_VALUE;
         this.layerCacheValid = false;
@@ -2194,7 +2227,7 @@ private void invalidateMineCache() {
             return null;
         }
         int steps = 0;
-        while (steps < 16 && world.isInBuildLimit(cur.up()) && world.getBlockState(cur.up()).getBlock() instanceof FallingBlock) {
+        while (steps < 24 && world.isInBuildLimit(cur.up()) && world.getBlockState(cur.up()).getBlock() instanceof FallingBlock) {
             cur = cur.up();
             steps++;
         }
@@ -2257,6 +2290,31 @@ private void invalidateMineCache() {
         }
         int fillerSlot = findFillerBlockSlot();
         if (fillerSlot < 0) return;
+        ItemStack filler = this.storage.getStack(fillerSlot);
+        if (filler.getItem() instanceof BlockItem blockItem) {
+            world.setBlockState(below, blockItem.getBlock().getDefaultState());
+            filler.decrement(1);
+            if (filler.isEmpty()) this.storage.setStack(fillerSlot, ItemStack.EMPTY);
+            this.storage.markDirty();
+        }
+    }
+
+    private void ensureTunnelFloor(ServerWorld world, BlockPos minedPos) {
+        if (minedPos.getY() != this.mineOrigin.getY()) {
+            return;
+        }
+        BlockPos below = minedPos.down();
+        if (!world.isInBuildLimit(below)) {
+            return;
+        }
+        BlockState belowState = world.getBlockState(below);
+        if (!belowState.isAir() && belowState.getFluidState().isEmpty() && !belowState.isReplaceable()) {
+            return;
+        }
+        int fillerSlot = findFillerBlockSlot();
+        if (fillerSlot < 0) {
+            return;
+        }
         ItemStack filler = this.storage.getStack(fillerSlot);
         if (filler.getItem() instanceof BlockItem blockItem) {
             world.setBlockState(below, blockItem.getBlock().getDefaultState());
@@ -2415,6 +2473,119 @@ private void invalidateMineCache() {
         return -1;
     }
 
+// === КОНЕЦ ЧАСТИ 3/4 ===
+private boolean isProtectedFromBurn(ItemStack stack) {
+        if (stack.isEmpty()) {
+            return true;
+        }
+        if (stack.isDamageable() || stack.get(DataComponentTypes.EQUIPPABLE) != null) {
+            return true;
+        }
+        if (stack.isIn(ItemTags.SWORDS) || stack.isIn(ItemTags.AXES)
+                || stack.isIn(ItemTags.PICKAXES) || stack.isIn(ItemTags.SHOVELS)
+                || stack.isIn(ItemTags.HOES)) {
+            return true;
+        }
+        return stack.isOf(Items.TOTEM_OF_UNDYING)
+                || stack.isOf(Items.GOLDEN_APPLE)
+                || stack.isOf(Items.ENCHANTED_GOLDEN_APPLE)
+                || stack.isOf(Items.OMINOUS_BOTTLE)
+                || stack.isOf(Items.EXPERIENCE_BOTTLE);
+    }
+
+    private void addBurnItems(Item... items) {
+        for (Item item : items) {
+            if (item != null && item != Items.AIR) {
+                this.burnFilter.add(Registries.ITEM.getId(item));
+            }
+        }
+    }
+
+    private List<Identifier> getDistinctBurnableItemsInStorage() {
+        List<Identifier> result = new ArrayList<>();
+        for (int i = 0; i < this.storage.size(); i++) {
+            ItemStack st = this.storage.getStack(i);
+            if (!st.isEmpty() && !isProtectedFromBurn(st)) {
+                Identifier id = Registries.ITEM.getId(st.getItem());
+                if (!result.contains(id)) {
+                    result.add(id);
+                }
+            }
+        }
+        return result;
+    }
+
+    @Nullable
+    private Identifier resolveCurrentBurnPickId() {
+        List<Identifier> items = getDistinctBurnableItemsInStorage();
+        if (items.isEmpty()) {
+            return null;
+        }
+        if (this.burnPickId != null && items.contains(this.burnPickId)) {
+            return this.burnPickId;
+        }
+        this.burnPickId = items.get(0);
+        return this.burnPickId;
+    }
+
+    private String getBurnPickDisplayName() {
+        Identifier id = resolveCurrentBurnPickId();
+        if (id == null) {
+            return "инвентарь пуст";
+        }
+        Item it = Registries.ITEM.get(id);
+        return it == Items.AIR ? "—" : it.getName().getString();
+    }
+
+    private String buildBurnListPreview() {
+        if (this.burnFilter.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Identifier id : this.burnFilter) {
+            Item it = Registries.ITEM.get(id);
+            if (it == Items.AIR) continue;
+            if (!sb.isEmpty()) sb.append(", ");
+            sb.append(it.getName().getString());
+        }
+        return sb.toString();
+    }
+
+    private int burnMatchingItems(ServerWorld world, boolean keepFillerStackWhileMining) {
+        if (this.burnFilter.isEmpty()) {
+            return 0;
+        }
+        boolean keepOneFiller = keepFillerStackWhileMining && this.task == HelperTask.MINE && this.sealFluids;
+        boolean keptFiller = false;
+        int burned = 0;
+
+        for (int slot = 0; slot < this.storage.size(); slot++) {
+            ItemStack st = this.storage.getStack(slot);
+            if (st.isEmpty() || isProtectedFromBurn(st)) {
+                continue;
+            }
+            Identifier id = Registries.ITEM.getId(st.getItem());
+            if (!this.burnFilter.contains(id)) {
+                continue;
+            }
+            if (keepOneFiller && !keptFiller && isCheapFillerBlock(st)) {
+                keptFiller = true;
+                continue;
+            }
+            burned += st.getCount();
+            this.storage.setStack(slot, ItemStack.EMPTY);
+        }
+
+        if (burned > 0) {
+            this.storage.markDirty();
+            this.totalBurnedCount += burned;
+            playVanillaSound(world, "block.lava.extinguish", 0.55f, 1.15f + this.random.nextFloat() * 0.25f);
+            world.spawnParticles(ParticleTypes.FLAME, this.getX(), this.getY() + 1.0, this.getZ(), 8, 0.3, 0.35, 0.3, 0.03);
+            world.spawnParticles(ParticleTypes.SMOKE, this.getX(), this.getY() + 1.2, this.getZ(), 5, 0.25, 0.25, 0.25, 0.02);
+        }
+        return burned;
+    }
+
     private void syncOpenPanels(ServerWorld world) {
         for (ServerPlayerEntity player : world.getServer().getPlayerManager().getPlayerList()) {
             if (player.currentScreenHandler instanceof HelperScreenHandler handler && handler.isForEntity(this)) {
@@ -2531,7 +2702,12 @@ private void invalidateMineCache() {
                 this.craftToDeposit,
                 this.lastCraftScan.containers().size(),
                 this.lastCraftScan.targetCandidates().size(),
-                this.craftTotalCrafted
+                this.craftTotalCrafted,
+                this.autoBurn,
+                this.burnFilter.size(),
+                buildBurnListPreview(),
+                getBurnPickDisplayName(),
+                this.totalBurnedCount
         );
     }
 
@@ -2708,6 +2884,90 @@ private void invalidateMineCache() {
                     refreshCraftScan(sw);
                     this.lastGuiStatus = "Цель: " + (this.craftTargetItem != null ? this.craftTargetItem.getName().getString() : "Авто");
                 }
+            }
+            case "burn_toggle" -> {
+                this.autoBurn = !this.autoBurn;
+                this.lastGuiStatus = "Авто-сжигание: " + (this.autoBurn ? "ВКЛ" : "ВЫКЛ");
+            }
+            case "burn_now" -> {
+                if (this.getEntityWorld() instanceof ServerWorld sw) {
+                    int burned = burnMatchingItems(sw, false);
+                    this.lastGuiStatus = burned > 0
+                            ? ("Сожжено предметов: " + burned + " шт.")
+                            : "Нет подходящих предметов для сжигания";
+                }
+            }
+            case "burn_clear" -> {
+                this.burnFilter.clear();
+                this.lastGuiStatus = "Список сжигания очищен";
+            }
+            case "burn_pick_step" -> {
+                List<Identifier> items = getDistinctBurnableItemsInStorage();
+                if (items.isEmpty()) {
+                    this.burnPickId = null;
+                    this.lastGuiStatus = "В инвентаре нет сжигаемых предметов";
+                } else {
+                    int idx = this.burnPickId != null ? items.indexOf(this.burnPickId) : -1;
+                    int step = value < 0 ? -1 : 1;
+                    int nextIdx = idx < 0 ? 0 : (idx + step + items.size()) % items.size();
+                    this.burnPickId = items.get(nextIdx);
+                    this.lastGuiStatus = "Выбрано: " + getBurnPickDisplayName();
+                }
+            }
+            case "burn_add_picked" -> {
+                Identifier pick = resolveCurrentBurnPickId();
+                if (pick == null) {
+                    this.lastGuiStatus = "Нет предмета для добавления";
+                } else {
+                    Item it = Registries.ITEM.get(pick);
+                    if (isProtectedFromBurn(new ItemStack(it))) {
+                        this.lastGuiStatus = "Этот предмет защищён от сжигания!";
+                    } else {
+                        this.burnFilter.add(pick);
+                        this.lastGuiStatus = "+ Сжигание: " + it.getName().getString();
+                    }
+                }
+            }
+            case "burn_add_hand" -> {
+                ItemStack hand = player.getMainHandStack();
+                if (hand.isEmpty()) {
+                    this.lastGuiStatus = "Возьмите блок/предмет в основную руку!";
+                } else if (isProtectedFromBurn(hand)) {
+                    this.lastGuiStatus = "Инструменты, броня, тотемы, яблоки и опыт защищены!";
+                } else {
+                    Identifier id = Registries.ITEM.getId(hand.getItem());
+                    this.burnFilter.add(id);
+                    this.lastGuiStatus = "+ Сжигание: " + hand.getItem().getName().getString();
+                }
+            }
+            case "burn_remove_hand" -> {
+                ItemStack hand = player.getMainHandStack();
+                if (hand.isEmpty()) {
+                    this.lastGuiStatus = "Возьмите блок/предмет в основную руку!";
+                } else {
+                    Identifier id = Registries.ITEM.getId(hand.getItem());
+                    if (this.burnFilter.remove(id)) {
+                        this.lastGuiStatus = "- Убрано из сжигания: " + hand.getItem().getName().getString();
+                    } else {
+                        this.lastGuiStatus = "Этого предмета нет в списке сжигания";
+                    }
+                }
+            }
+            case "burn_preset_mine" -> {
+                addBurnItems(
+                        Items.COBBLESTONE, Items.COBBLED_DEEPSLATE, Items.STONE, Items.DEEPSLATE,
+                        Items.DIRT, Items.GRAVEL, Items.TUFF, Items.ANDESITE,
+                        Items.DIORITE, Items.GRANITE, Items.NETHERRACK, Items.BASALT, Items.BLACKSTONE
+                );
+                this.lastGuiStatus = "Добавлен пресет: Мусор шахты (" + this.burnFilter.size() + " шт.)";
+            }
+            case "burn_preset_cobble" -> {
+                addBurnItems(Items.COBBLESTONE, Items.COBBLED_DEEPSLATE);
+                this.lastGuiStatus = "Добавлены булыжник и колотый глубинный сланец";
+            }
+            case "burn_preset_dirt" -> {
+                addBurnItems(Items.DIRT, Items.GRAVEL, Items.SAND, Items.NETHERRACK);
+                this.lastGuiStatus = "Добавлены земля, гравий, песок и незерак";
             }
             case "craft_clear" -> {
                 this.craftInputItem = null;
@@ -3154,7 +3414,7 @@ private void invalidateMineCache() {
             }
 
             @Override
-            public int updateAndGetStuckTicks() {
+            public int updateAndGetStuckTicks(boolean navStalled) {
                 HelperEntity.this.stuckCheckTicker++;
                 if (HelperEntity.this.stuckCheckTicker < 6) {
                     return HelperEntity.this.stuckTicks;
@@ -3163,10 +3423,10 @@ private void invalidateMineCache() {
                 Vec3d cur = new Vec3d(getX(), getY(), getZ());
                 if (HelperEntity.this.lastMoveCheckPos == null || cur.squaredDistanceTo(HelperEntity.this.lastMoveCheckPos) >= 0.08) {
                     HelperEntity.this.lastMoveCheckPos = cur;
-                    HelperEntity.this.stuckTicks = 0;
-                    return 0;
+                    HelperEntity.this.stuckTicks = navStalled ? 12 : 0;
+                    return HelperEntity.this.stuckTicks;
                 }
-                HelperEntity.this.stuckTicks += 6;
+                HelperEntity.this.stuckTicks += (navStalled ? 12 : 6);
                 return HelperEntity.this.stuckTicks;
             }
 
@@ -3720,6 +3980,15 @@ private void invalidateMineCache() {
             blackBuilder.append(id.toString());
         }
         view.putString("MineBlacklist", blackBuilder.toString());
+
+        view.putBoolean("AutoBurn", this.autoBurn);
+        view.putInt("TotalBurnedCount", this.totalBurnedCount);
+        StringBuilder burnBuilder = new StringBuilder();
+        for (Identifier id : this.burnFilter) {
+            if (!burnBuilder.isEmpty()) burnBuilder.append(',');
+            burnBuilder.append(id.toString());
+        }
+        view.putString("BurnFilter", burnBuilder.toString());
     }
 
     @Override
@@ -3834,6 +4103,17 @@ private void invalidateMineCache() {
             for (String part : blackStr.split(",")) {
                 Identifier id = Identifier.tryParse(part.trim());
                 if (id != null) this.mineBlacklist.add(id);
+            }
+        }
+
+        this.autoBurn = view.getBoolean("AutoBurn", false);
+        this.totalBurnedCount = Math.max(0, view.getInt("TotalBurnedCount", 0));
+        this.burnFilter.clear();
+        String burnStr = view.getString("BurnFilter", "");
+        if (!burnStr.isEmpty()) {
+            for (String part : burnStr.split(",")) {
+                Identifier id = Identifier.tryParse(part.trim());
+                if (id != null) this.burnFilter.add(id);
             }
         }
 
