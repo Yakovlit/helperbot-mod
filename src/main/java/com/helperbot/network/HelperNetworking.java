@@ -322,7 +322,12 @@ public final class HelperNetworking {
             boolean craftToDeposit,
             int craftChestsFound,
             int craftRecipesFound,
-            int craftTotalCrafted
+            int craftTotalCrafted,
+            boolean autoBurn,
+            int burnFilterCount,
+            String burnListPreview,
+            String burnPickName,
+            int totalBurnedCount
     ) {
         public static void write(RegistryByteBuf buf, HelperPanelSnapshot s) {
             writeUuid(buf, s.uuid);
@@ -370,6 +375,11 @@ public final class HelperNetworking {
             buf.writeInt(s.craftChestsFound);
             buf.writeInt(s.craftRecipesFound);
             buf.writeInt(s.craftTotalCrafted);
+            buf.writeBoolean(s.autoBurn);
+            buf.writeInt(s.burnFilterCount);
+            buf.writeString(safe(s.burnListPreview));
+            buf.writeString(safe(s.burnPickName));
+            buf.writeInt(s.totalBurnedCount);
         }
 
         public static HelperPanelSnapshot read(RegistryByteBuf buf) {
@@ -418,6 +428,11 @@ public final class HelperNetworking {
                     buf.readBoolean(),
                     buf.readInt(),
                     buf.readInt(),
+                    buf.readInt(),
+                    buf.readBoolean(),
+                    buf.readInt(),
+                    buf.readString(),
+                    buf.readString(),
                     buf.readInt()
             );
         }
